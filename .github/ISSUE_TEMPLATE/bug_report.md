@@ -27,3 +27,4 @@ assignees: ""
 
 ## Logs or Screenshots
 
+Before attaching logs or screenshots, redact location data, Wi-Fi details, foreground app names and packages, server URLs, account identifiers, tokens, and other sensitive information.
