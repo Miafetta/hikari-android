@@ -14,7 +14,7 @@
 
 Hikari 是一款使用 Shizuku 采集并上传设备状态的 Android 应用，面向个人主页、仪表盘和状态页。
 
-当前包名为 `cafe.miafetta.hikari`，当前版本为 `2.0`。
+当前包名为 `cafe.miafetta.hikari`，当前版本为 `2.0.2`。
 
 ## 概览
 

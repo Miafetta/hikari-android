@@ -14,7 +14,7 @@
 
 Hikari is an Android status uploader that uses Shizuku to collect device state and upload it to a self-hosted API.
 
-Current package name: `cafe.miafetta.hikari`. Current version: `2.0`.
+Current package name: `cafe.miafetta.hikari`. Current version: `2.0.2`.
 
 ## Overview
 

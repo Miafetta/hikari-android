@@ -148,7 +148,7 @@ class StatusSyncService : Service() {
         )
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_schedule_24)
+            .setSmallIcon(R.drawable.ic_hikari_status)
             .setContentTitle(getString(R.string.notification_sync_title))
             .setContentText(content)
             .setStyle(NotificationCompat.BigTextStyle().bigText(content))

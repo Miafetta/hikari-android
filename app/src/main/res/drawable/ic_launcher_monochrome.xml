@@ -1,25 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon layer: four-point starlight and corona orbit arcs in white alpha for the launcher to tint. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:scaleX="0.78"
-        android:scaleY="0.78">
-        <path
-            android:fillColor="@android:color/transparent"
-            android:pathData="M54,22a32,32 0,1 1,0 64"
-            android:strokeColor="#FFFFFFFF"
-            android:strokeLineCap="round"
-            android:strokeWidth="6" />
-        <path
-            android:fillColor="#FFFFFFFF"
-            android:pathData="M31,30h23v5h-23zM27,39h27v5h-27zM24,48h30v5h-30zM24,57h30v5h-30zM27,66h27v5h-27zM31,75h23v5h-23z" />
-        <path
-            android:fillColor="#FFFFFFFF"
-            android:pathData="M54,27h2v54h-2z" />
-    </group>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M52.4,33.1A1.6,1.6 0,0 1,55.6 33.1Q57.6,50.4 74.9,52.4A1.6,1.6 0,0 1,74.9 55.6Q57.6,57.6 55.6,74.9A1.6,1.6 0,0 1,52.4 74.9Q50.4,57.6 33.1,55.6A1.6,1.6 0,0 1,33.1 52.4Q50.4,50.4 52.4,33.1Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M62.87,35.41A20.6,20.6 0,0 1,72.59 45.13M72.59,62.87A20.6,20.6 0,0 1,62.87 72.59M45.13,72.59A20.6,20.6 0,0 1,35.41 62.87M35.41,45.13A20.6,20.6 0,0 1,45.13 35.41"
+        android:strokeColor="#8CFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.8" />
 </vector>
