@@ -24,8 +24,8 @@ data class DeviceStatusSnapshot(
             put("wifi_raw", uploadSnapshot.wifiRaw)
             put("net_raw", uploadSnapshot.networkRaw)
             put("location_raw", uploadSnapshot.locationRaw)
-            put("current_app_package", uploadSnapshot.currentAppPackage)
-            put("current_app_name", uploadSnapshot.currentAppName)
+            uploadSnapshot.currentAppPackage?.let { put("current_app_package", it) }
+            uploadSnapshot.currentAppName?.let { put("current_app_name", it) }
         }
     }
 
@@ -73,8 +73,10 @@ data class DeviceStatusSnapshot(
 
         val foregroundPackage = extractForegroundPackage(windowRaw)
         val shouldHide = when (mode) {
-            AppSettings.FOREGROUND_FILTER_BLACKLIST -> foregroundPackage in packages
-            AppSettings.FOREGROUND_FILTER_WHITELIST -> foregroundPackage !in packages
+            AppSettings.FOREGROUND_FILTER_BLACKLIST ->
+                foregroundPackage != null && foregroundPackage in packages
+            AppSettings.FOREGROUND_FILTER_WHITELIST ->
+                foregroundPackage == null || foregroundPackage !in packages
             else -> false
         }
 
