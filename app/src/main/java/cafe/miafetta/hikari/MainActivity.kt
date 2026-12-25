@@ -15,18 +15,19 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.android.material.color.MaterialColors
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import rikka.shizuku.Shizuku
+import com.google.android.material.color.MaterialColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -44,9 +45,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRefresh: Button
     private lateinit var btnStart: Button
     private lateinit var btnStop: Button
+
     private var syncControlsInitialized = false
     private var syncControlsShowingStop = false
     private val syncControlInterpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+
+    private var previewExecutor: ExecutorService? = null
+    private var lastRawSnapshot: DeviceStatusSnapshot? = null
+    private var lastCollectedAtMillis: Long? = null
+    private var lastRenderedPrivacyVersion: Long = -1L
+    private var lastRenderedConfigVersion: Long = -1L
+    private var previewRequestSeq: Long = 0L
+    private var activePreviewToken: UploadCancellationToken? = null
+    private var isPreviewLoading: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +65,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         applyContentInsets()
         setupTopBarScrollBehavior()
+        previewExecutor = previewExecutorFactory()
 
         tvStatus = findViewById(R.id.tvStatus)
         ivStatusIcon = findViewById(R.id.ivStatusIcon)
@@ -72,14 +84,10 @@ class MainActivity : AppCompatActivity() {
         tvLocationValue = findViewById(R.id.tvLocationValue)
 
         updateStatus()
-        setPreviewWaiting()
-
-        if (getShizukuStatus() == ShizukuStatus.AUTHORIZED) {
-            loadStatusPreview()
-        }
+        setPreviewForUnauthorized(ShizukuShell.status())
 
         btnStart.setOnClickListener {
-            when (getShizukuStatus()) {
+            when (ShizukuShell.status()) {
                 ShizukuStatus.AUTHORIZED -> {
                     startForegroundSync()
                 }
@@ -102,7 +110,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnUploadNow.setOnClickListener {
-            when (getShizukuStatus()) {
+            when (ShizukuShell.status()) {
                 ShizukuStatus.AUTHORIZED -> {
                     enqueueImmediateUpload()
                     AppToast.show(this, R.string.toast_upload_once_enqueued)
@@ -124,15 +132,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnRefresh.setOnClickListener {
-            when (getShizukuStatus()) {
+            when (val status = ShizukuShell.status()) {
                 ShizukuStatus.AUTHORIZED -> loadStatusPreview()
                 ShizukuStatus.NEEDS_PERMISSION -> {
-                    setPreviewWaiting()
+                    clearPreviewForUnauthorized(status)
                     AppToast.show(this, R.string.toast_request_permission_first)
                 }
 
                 ShizukuStatus.UNAVAILABLE -> {
-                    setPreviewWaiting()
+                    clearPreviewForUnauthorized(status)
                     AppToast.show(this, R.string.toast_shizuku_not_running)
                 }
             }
@@ -144,6 +152,18 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateStatus()
         updateSyncControls()
+        syncPreviewOnResume()
+    }
+
+    override fun onDestroy() {
+        ++previewRequestSeq
+        activePreviewToken?.cancel()
+        activePreviewToken = null
+        previewExecutor?.shutdownNow()
+        previewExecutor = null
+        btnStart.animate().cancel()
+        btnStop.animate().cancel()
+        super.onDestroy()
     }
 
     override fun onRequestPermissionsResult(
@@ -163,6 +183,45 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncPreviewOnResume() {
+        val status = ShizukuShell.status()
+        if (status != ShizukuStatus.AUTHORIZED) {
+            clearPreviewForUnauthorized(status)
+            return
+        }
+
+        val settings = AppSettings.snapshot(this)
+        if (settings.privateMode) {
+            ++previewRequestSeq
+            activePreviewToken?.cancel()
+            activePreviewToken = null
+            lastRawSnapshot = null
+            lastCollectedAtMillis = null
+            isPreviewLoading = false
+            btnRefresh.isEnabled = true
+            showPrivateModePreview(settings)
+            return
+        }
+
+        val cachedSnapshot = lastRawSnapshot
+        if (cachedSnapshot == null && !isPreviewLoading) {
+            loadStatusPreview()
+            return
+        }
+
+        if (cachedSnapshot != null &&
+            (settings.privacyVersion != lastRenderedPrivacyVersion ||
+                settings.configVersion != lastRenderedConfigVersion)
+        ) {
+            showStatusPreview(
+                rawSnapshot = cachedSnapshot,
+                settings = settings,
+                collectedAtMillis = lastCollectedAtMillis ?: System.currentTimeMillis(),
+                updatedFromSettings = true
+            )
+        }
+    }
+
     private fun applyContentInsets() {
         val mainRoot = findViewById<View>(R.id.mainRoot)
         val mainTopBar = findViewById<View>(R.id.mainTopBar)
@@ -179,7 +238,7 @@ class MainActivity : AppCompatActivity() {
                 rootScroll.paddingLeft,
                 rootScroll.paddingTop,
                 rootScroll.paddingRight,
-                0
+                systemBars.bottom
             )
             insets
         }
@@ -223,7 +282,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus() {
-        val status = getShizukuStatus()
+        val status = ShizukuShell.status()
         val statusText = when (status) {
             ShizukuStatus.AUTHORIZED -> R.string.status_authorized
             ShizukuStatus.NEEDS_PERMISSION -> R.string.status_needs_permission
@@ -306,9 +365,8 @@ class MainActivity : AppCompatActivity() {
         syncControlsShowingStop = showStop
     }
 
-    private fun setPreviewWaiting() {
-        tvLastUpdated.setText(R.string.preview_waiting)
-        listOf(
+    private fun previewValueViews(): List<TextView> {
+        return listOf(
             tvModelValue,
             tvBatteryValue,
             tvCurrentAppPackageValue,
@@ -316,65 +374,193 @@ class MainActivity : AppCompatActivity() {
             tvWifiValue,
             tvNetworkValue,
             tvLocationValue
-        ).forEach { it.setText(R.string.preview_waiting) }
+        )
+    }
+
+    private fun clearPreviewForUnauthorized(status: ShizukuStatus) {
+        ++previewRequestSeq
+        activePreviewToken?.cancel()
+        activePreviewToken = null
+        lastRawSnapshot = null
+        lastCollectedAtMillis = null
+        isPreviewLoading = false
+        btnRefresh.isEnabled = true
+        setPreviewForUnauthorized(status)
+    }
+
+    private fun setPreviewForUnauthorized(status: ShizukuStatus) {
+        val messageRes = if (status == ShizukuStatus.UNAVAILABLE) {
+            R.string.preview_unavailable
+        } else {
+            R.string.preview_waiting
+        }
+        tvLastUpdated.setText(messageRes)
+        previewValueViews().forEach { it.setText(messageRes) }
     }
 
     private fun setPreviewLoading() {
         tvLastUpdated.setText(R.string.preview_loading)
-        listOf(
-            tvModelValue,
-            tvBatteryValue,
-            tvCurrentAppPackageValue,
-            tvCurrentAppNameValue,
-            tvWifiValue,
-            tvNetworkValue,
-            tvLocationValue
-        ).forEach { it.setText(R.string.preview_loading) }
+        previewValueViews().forEach { it.setText(R.string.preview_loading) }
     }
 
-    private fun loadStatusPreview() {
+    private fun setPreviewFailed() {
+        tvLastUpdated.setText(R.string.preview_failed)
+        previewValueViews().forEach { it.setText(R.string.preview_failed) }
+    }
+
+    internal fun loadStatusPreview() {
+        val requestId = ++previewRequestSeq
+        activePreviewToken?.cancel()
+
+        val status = ShizukuShell.status()
+        if (status != ShizukuStatus.AUTHORIZED) {
+            clearPreviewForUnauthorized(status)
+            return
+        }
+
+        val startSettings = AppSettings.snapshot(this)
+        if (startSettings.privateMode) {
+            activePreviewToken = null
+            lastRawSnapshot = null
+            lastCollectedAtMillis = null
+            isPreviewLoading = false
+            btnRefresh.isEnabled = true
+            showPrivateModePreview(startSettings)
+            return
+        }
+
+        val token = UploadCancellationToken()
+        activePreviewToken = token
+        isPreviewLoading = true
         setPreviewLoading()
         btnRefresh.isEnabled = false
 
-        thread {
-            val result = runCatching { DeviceStatusCollector.collect() }
-            runOnUiThread {
-                btnRefresh.isEnabled = true
-                result
-                    .onSuccess { showStatusPreview(it) }
-                    .onFailure {
-                        tvLastUpdated.setText(R.string.preview_failed)
-                        listOf(
-                            tvModelValue,
-                            tvBatteryValue,
-                            tvCurrentAppPackageValue,
-                            tvCurrentAppNameValue,
-                            tvWifiValue,
-                            tvNetworkValue,
-                            tvLocationValue
-                        ).forEach { view -> view.setText(R.string.preview_failed) }
+        val executor = previewExecutor
+        if (executor == null || executor.isShutdown) {
+            isPreviewLoading = false
+            btnRefresh.isEnabled = true
+            return
+        }
+
+        runCatching {
+            executor.execute {
+                val result = runCatching {
+                    DeviceStatusCollector.collect(
+                        settings = startSettings,
+                        cancellationToken = token
+                    )
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || requestId != previewRequestSeq) {
+                        return@runOnUiThread
                     }
+                    if (activePreviewToken === token) {
+                        activePreviewToken = null
+                    }
+                    isPreviewLoading = false
+                    btnRefresh.isEnabled = true
+
+                    val currentStatus = ShizukuShell.status()
+                    if (currentStatus != ShizukuStatus.AUTHORIZED) {
+                        clearPreviewForUnauthorized(currentStatus)
+                        return@runOnUiThread
+                    }
+
+                    val latestSettings = AppSettings.snapshot(this)
+                    if (latestSettings.privateMode) {
+                        lastRawSnapshot = null
+                        lastCollectedAtMillis = null
+                        showPrivateModePreview(latestSettings)
+                        return@runOnUiThread
+                    }
+
+                    result
+                        .onSuccess { rawSnapshot ->
+                            val collectedAt = System.currentTimeMillis()
+                            lastRawSnapshot = rawSnapshot
+                            lastCollectedAtMillis = collectedAt
+                            showStatusPreview(
+                                rawSnapshot = rawSnapshot,
+                                settings = latestSettings,
+                                collectedAtMillis = collectedAt,
+                                updatedFromSettings = false
+                            )
+                        }
+                        .onFailure { error ->
+                            if (error is UploadCancelledException) {
+                                return@onFailure
+                            }
+                            lastRawSnapshot = null
+                            lastCollectedAtMillis = null
+                            setPreviewFailed()
+                        }
+                }
+            }
+        }.onFailure {
+            if (requestId == previewRequestSeq) {
+                isPreviewLoading = false
+                btnRefresh.isEnabled = true
             }
         }
     }
 
-    private fun showStatusPreview(snapshot: DeviceStatusSnapshot) {
-        val uploadPreview = snapshot.toUploadPreview(this)
-        val delayMinutes = AppSettings.displayDelayMinutes(this)
-        val updatedText = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-            .format(Date()) + " " + getString(R.string.preview_updated)
-        tvLastUpdated.text = if (delayMinutes > 0) {
-            updatedText + "，" + getString(R.string.preview_delay_suffix, delayMinutes)
-        } else {
-            updatedText
+    private fun showPrivateModePreview(settings: SettingsSnapshot) {
+        val baseStatus = getString(R.string.preview_private_mode_active)
+        tvLastUpdated.text = appendDelaySuffix(baseStatus, settings.displayDelayMinutes)
+        renderPreviewFields(DeviceStatusSnapshot.privateSnapshot())
+        lastRenderedPrivacyVersion = settings.privacyVersion
+        lastRenderedConfigVersion = settings.configVersion
+    }
+
+    private fun showStatusPreview(
+        rawSnapshot: DeviceStatusSnapshot,
+        settings: SettingsSnapshot,
+        collectedAtMillis: Long,
+        updatedFromSettings: Boolean
+    ) {
+        val uploadPreview = rawSnapshot.toUploadPreview(settings) { packageName ->
+            DeviceStatusSnapshot.resolveAppLabel(this, packageName)
         }
+        val timeText = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+            .format(Date(collectedAtMillis))
+        val baseStatus = if (updatedFromSettings) {
+            getString(R.string.preview_updated_with_settings, timeText)
+        } else {
+            "$timeText ${getString(R.string.preview_updated)}"
+        }
+        tvLastUpdated.text = appendDelaySuffix(baseStatus, settings.displayDelayMinutes)
+        renderPreviewFields(uploadPreview)
+        lastRenderedPrivacyVersion = settings.privacyVersion
+        lastRenderedConfigVersion = settings.configVersion
+    }
+
+    private fun appendDelaySuffix(baseStatus: String, delayMinutes: Long): String {
+        return if (delayMinutes > 0) {
+            baseStatus + "，" + getString(R.string.preview_delay_suffix, delayMinutes)
+        } else {
+            baseStatus
+        }
+    }
+
+    private fun renderPreviewFields(uploadPreview: DeviceStatusSnapshot) {
         tvModelValue.text = displayValue(uploadPreview.model)
         tvBatteryValue.text = summarizeBattery(uploadPreview.batteryRaw)
-        tvCurrentAppPackageValue.text = displayValue(uploadPreview.currentAppPackage.orEmpty())
-        tvCurrentAppNameValue.text = displayValue(uploadPreview.currentAppName.orEmpty())
+        tvCurrentAppPackageValue.text = displayOptionalForegroundValue(
+            uploadPreview.currentAppPackage
+        )
+        tvCurrentAppNameValue.text = displayOptionalForegroundValue(
+            uploadPreview.currentAppName
+        )
         tvWifiValue.text = displayValue(uploadPreview.wifiRaw)
         tvNetworkValue.text = displayValue(uploadPreview.networkRaw)
         tvLocationValue.text = displayValue(uploadPreview.locationRaw)
+    }
+
+    private fun displayOptionalForegroundValue(value: String?): String {
+        if (value == null) {
+            return getString(R.string.preview_omitted_field)
+        }
+        return displayValue(value)
     }
 
     private fun summarizeBattery(raw: String): String {
@@ -419,18 +605,6 @@ class MainActivity : AppCompatActivity() {
         return value.trim()
             .ifBlank { "暂无输出" }
             .let { if (it.length > 360) it.take(360) + "\n..." else it }
-    }
-
-    private fun getShizukuStatus(): ShizukuStatus {
-        return runCatching {
-            if (!Shizuku.pingBinder()) {
-                ShizukuStatus.UNAVAILABLE
-            } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                ShizukuStatus.AUTHORIZED
-            } else {
-                ShizukuStatus.NEEDS_PERMISSION
-            }
-        }.getOrDefault(ShizukuStatus.UNAVAILABLE)
     }
 
     private fun startForegroundSync() {
@@ -486,16 +660,18 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private enum class ShizukuStatus {
-        AUTHORIZED,
-        NEEDS_PERMISSION,
-        UNAVAILABLE
-    }
-
     companion object {
         private const val REQUEST_POST_NOTIFICATIONS = 1001
         private const val SYNC_CONTROL_ANIMATION_DURATION_MS = 220L
         private const val SYNC_CONTROL_HIDDEN_SCALE = 0.96f
-    }
 
+        @Volatile
+        internal var previewExecutorFactory: () -> ExecutorService = {
+            Executors.newSingleThreadExecutor()
+        }
+
+        internal fun resetForTesting() {
+            previewExecutorFactory = { Executors.newSingleThreadExecutor() }
+        }
+    }
 }

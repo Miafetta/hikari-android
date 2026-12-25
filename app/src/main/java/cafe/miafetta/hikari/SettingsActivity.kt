@@ -749,7 +749,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun handlePermissionRequest() {
-        when (getShizukuStatus()) {
+        when (ShizukuShell.status()) {
             ShizukuStatus.AUTHORIZED -> {
                 AppToast.show(this, R.string.toast_permission_already_granted)
             }
@@ -772,7 +772,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun updatePermissionStatus() {
-        val status = getShizukuStatus()
+        val status = ShizukuShell.status()
         val statusText = when (status) {
             ShizukuStatus.AUTHORIZED -> R.string.status_authorized
             ShizukuStatus.NEEDS_PERMISSION -> R.string.status_needs_permission
@@ -785,24 +785,6 @@ class SettingsActivity : AppCompatActivity() {
         }
         tvPermissionStatus.setText(statusText)
         ivPermissionIcon.setImageResource(iconRes)
-    }
-
-    private fun getShizukuStatus(): ShizukuStatus {
-        return runCatching {
-            if (!Shizuku.pingBinder()) {
-                ShizukuStatus.UNAVAILABLE
-            } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                ShizukuStatus.AUTHORIZED
-            } else {
-                ShizukuStatus.NEEDS_PERMISSION
-            }
-        }.getOrDefault(ShizukuStatus.UNAVAILABLE)
-    }
-
-    private enum class ShizukuStatus {
-        AUTHORIZED,
-        NEEDS_PERMISSION,
-        UNAVAILABLE
     }
 
     companion object {

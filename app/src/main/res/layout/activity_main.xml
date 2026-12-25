@@ -145,15 +145,16 @@
                     android:orientation="vertical">
 
                     <FrameLayout
-                        android:layout_width="168dp"
-                        android:layout_height="wrap_content">
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minWidth="168dp">
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnStart"
                             style="@style/HikariButton"
-                            android:layout_width="match_parent"
+                            android:layout_width="wrap_content"
                             android:gravity="center"
-                            android:maxLines="1"
+                            android:minWidth="168dp"
                             android:text="@string/action_start_sync"
                             app:icon="@drawable/ic_play_24"
                             app:iconGravity="start" />
@@ -161,9 +162,9 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnStop"
                             style="@style/HikariStopButton"
-                            android:layout_width="match_parent"
+                            android:layout_width="wrap_content"
                             android:gravity="center"
-                            android:maxLines="1"
+                            android:minWidth="168dp"
                             android:text="@string/action_stop_sync"
                             android:visibility="gone"
                             app:icon="@drawable/ic_stop_24"
@@ -176,7 +177,6 @@
                         android:layout_width="wrap_content"
                         android:layout_marginTop="10dp"
                         android:gravity="center"
-                        android:maxLines="1"
                         android:text="@string/action_upload_now"
                         app:icon="@drawable/ic_upload_24"
                         app:iconGravity="start" />

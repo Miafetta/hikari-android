@@ -23,9 +23,13 @@
     <string name="action_discard_changes">放弃更改</string>
     <string name="preview_title">上传数据预览</string>
     <string name="preview_waiting">获取 Shizuku 授权后可预览</string>
+    <string name="preview_unavailable">Shizuku 未运行，暂无法预览</string>
     <string name="preview_loading">正在读取状态…</string>
     <string name="preview_failed">读取失败，请检查 Shizuku 授权状态</string>
     <string name="preview_updated">已刷新</string>
+    <string name="preview_updated_with_settings">%1$s（已按当前设置更新，点击刷新重新采集）</string>
+    <string name="preview_private_mode_active">不公开展示已开启，未采集敏感数据</string>
+    <string name="preview_omitted_field">未检测到（本次不随载荷上传）</string>
     <string name="preview_delay_suffix">延迟 %1$d 分钟</string>
     <string name="field_model">设备型号</string>
     <string name="field_battery">电池状态</string>
