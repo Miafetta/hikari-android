@@ -77,6 +77,9 @@
     <string name="settings_app_search">搜索应用</string>
     <string name="settings_show_system_apps">显示系统组件</string>
     <string name="settings_loading_system_apps">正在读取系统应用列表</string>
+    <string name="settings_app_picker_empty">未找到匹配的应用</string>
+    <string name="settings_app_picker_load_failed">读取应用列表失败，请返回重试</string>
+    <string name="settings_app_picker_uninstalled_label">%1$s（已卸载）</string>
     <string name="settings_app_icon">应用图标</string>
     <string name="settings_error_server_url">留空或输入有效的 http/https 地址</string>
     <string name="settings_error_upload_interval">请输入 1 到 10080 之间的分钟数</string>

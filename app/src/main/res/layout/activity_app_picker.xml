@@ -25,7 +25,7 @@
                 android:id="@+id/btnBack"
                 style="@style/HikariIconButton"
                 android:layout_marginEnd="8dp"
-                android:contentDescription="@string/settings_pick_foreground_package"
+                android:contentDescription="@string/action_back"
                 app:icon="@drawable/ic_arrow_back_24"
                 app:iconGravity="textStart" />
 
@@ -59,7 +59,7 @@
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchShowSystemApps"
             android:layout_width="match_parent"
-            android:layout_height="40dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:minHeight="40dp"
@@ -71,13 +71,29 @@
             app:trackTint="@color/app_picker_switch_track" />
     </LinearLayout>
 
-    <ListView
-        android:id="@+id/listApps"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:divider="@null"
-        android:paddingBottom="16dp"
-        android:scrollbarStyle="outsideOverlay" />
+        android:layout_weight="1">
+
+        <ListView
+            android:id="@+id/listApps"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:paddingBottom="16dp"
+            android:scrollbarStyle="outsideOverlay" />
+
+        <TextView
+            android:id="@+id/tvEmptyApps"
+            style="@style/HikariCardSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:padding="22dp"
+            android:text="@string/settings_app_picker_empty"
+            android:visibility="gone" />
+    </FrameLayout>
 </LinearLayout>

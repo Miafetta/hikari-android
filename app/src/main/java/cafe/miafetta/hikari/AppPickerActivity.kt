@@ -29,31 +29,53 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class AppPickerActivity : AppCompatActivity() {
 
     private lateinit var inputAppSearch: TextInputEditText
     private lateinit var switchShowSystemApps: MaterialSwitch
     private lateinit var listApps: ListView
+    private lateinit var tvEmptyApps: TextView
     private lateinit var adapter: AppPackageAdapter
+
     private val selectedPackages = linkedSetOf<String>()
     private var allApps = emptyList<AppPackageItem>()
+    private var appsLoaded = false
+    private var loadFailed = false
     private var loadingDialog: AlertDialog? = null
+    private var loadExecutor: ExecutorService? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applySystemBarStyle()
         setContentView(R.layout.activity_app_picker)
         applyContentInsets()
+        loadExecutor = executorFactory()
 
         inputAppSearch = findViewById(R.id.inputAppSearch)
         switchShowSystemApps = findViewById(R.id.switchShowSystemApps)
         listApps = findViewById(R.id.listApps)
+        tvEmptyApps = findViewById(R.id.tvEmptyApps)
         val btnBack = findViewById<Button>(R.id.btnBack)
 
+        val initialSelection = savedInstanceState
+            ?.getStringArrayList(STATE_SELECTED_PACKAGES)
+            ?: intent.getStringArrayListExtra(EXTRA_SELECTED_PACKAGES)
+            ?: emptyList()
+        selectedPackages.clear()
         selectedPackages.addAll(
-            intent.getStringArrayListExtra(EXTRA_SELECTED_PACKAGES).orEmpty()
+            initialSelection.map { it.trim() }.filter { it.isNotBlank() }
         )
+
+        savedInstanceState?.getString(STATE_SEARCH_QUERY)?.let { query ->
+            inputAppSearch.setText(query)
+        }
+        if (savedInstanceState?.containsKey(STATE_SHOW_SYSTEM_APPS) == true) {
+            switchShowSystemApps.isChecked = savedInstanceState.getBoolean(STATE_SHOW_SYSTEM_APPS)
+        }
+
         adapter = AppPackageAdapter()
         listApps.adapter = adapter
         listApps.setOnItemClickListener { _, _, position, _ ->
@@ -77,8 +99,12 @@ class AppPickerActivity : AppCompatActivity() {
         )
         switchShowSystemApps.setOnCheckedChangeListener { _, _ -> updateFilteredApps() }
         inputAppSearch.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) =
+                Unit
+
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+                Unit
+
             override fun afterTextChanged(s: Editable?) {
                 updateFilteredApps()
             }
@@ -87,9 +113,28 @@ class AppPickerActivity : AppCompatActivity() {
         loadApplicationsAsync()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(STATE_SELECTED_PACKAGES, ArrayList(selectedPackages.sorted()))
+        outState.putString(STATE_SEARCH_QUERY, inputAppSearch.text?.toString().orEmpty())
+        outState.putBoolean(STATE_SHOW_SYSTEM_APPS, switchShowSystemApps.isChecked)
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        super.onRestoreInstanceState(savedInstanceState)
+        savedInstanceState.getStringArrayList(STATE_SELECTED_PACKAGES)?.let { restored ->
+            selectedPackages.clear()
+            selectedPackages.addAll(restored.map { it.trim() }.filter { it.isNotBlank() })
+        }
+        if (appsLoaded) {
+            updateFilteredApps()
+        }
+    }
+
     override fun onDestroy() {
-        loadingDialog?.dismiss()
-        loadingDialog = null
+        dismissLoadingDialog()
+        loadExecutor?.shutdownNow()
+        loadExecutor = null
         super.onDestroy()
     }
 
@@ -99,6 +144,7 @@ class AppPickerActivity : AppCompatActivity() {
         val list = findViewById<ListView>(R.id.listApps)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             topBar.setPadding(
                 topBar.paddingLeft,
                 systemBars.top,
@@ -109,7 +155,7 @@ class AppPickerActivity : AppCompatActivity() {
                 list.paddingLeft,
                 list.paddingTop,
                 list.paddingRight,
-                16.dp
+                16.dp + maxOf(systemBars.bottom, ime.bottom)
             )
             insets
         }
@@ -129,42 +175,93 @@ class AppPickerActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadApplications(): List<AppPackageItem> {
-        return getInstalledApplications()
+    private fun loadApplications(initialSelected: Set<String>): List<AppPackageItem> {
+        val installedItems = getInstalledApplications()
             .mapNotNull { appInfo ->
                 val packageName = appInfo.packageName?.takeIf { it.isNotBlank() }
                     ?: return@mapNotNull null
-                val label = appInfo.loadLabel(packageManager)?.toString()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: packageName
+                val label = runCatching {
+                    appInfo.loadLabel(packageManager)?.toString()?.takeIf { it.isNotBlank() }
+                }.getOrNull() ?: packageName
+                val icon = runCatching {
+                    appInfo.loadIcon(packageManager)
+                }.getOrNull()
                 AppPackageItem(
                     label = label,
                     packageName = packageName,
-                    icon = appInfo.loadIcon(packageManager),
+                    icon = icon,
                     isSystem = appInfo.isSystemComponent()
                 )
             }
             .distinctBy { it.packageName }
+
+        val installedPackageNames = installedItems.mapTo(HashSet()) { it.packageName }
+        val uninstalledItems = initialSelected
+            .filter { it !in installedPackageNames }
+            .map { packageName ->
+                AppPackageItem(
+                    label = getString(R.string.settings_app_picker_uninstalled_label, packageName),
+                    packageName = packageName,
+                    icon = null,
+                    isSystem = false
+                )
+            }
+
+        return (installedItems + uninstalledItems)
             .sortedWith(
-                compareBy<AppPackageItem> { if (it.packageName in selectedPackages) 0 else 1 }
+                compareBy<AppPackageItem> { if (it.packageName in initialSelected) 0 else 1 }
                     .thenBy(String.CASE_INSENSITIVE_ORDER, AppPackageItem::label)
                     .thenBy(String.CASE_INSENSITIVE_ORDER, AppPackageItem::packageName)
             )
     }
 
     private fun loadApplicationsAsync() {
+        val initialSelected = selectedPackages.toSet()
+        appsLoaded = false
+        loadFailed = false
         showLoadingDialog()
-        Thread {
-            val loadedApps = loadApplications()
-            runOnUiThread {
-                if (isFinishing || isDestroyed) {
-                    return@runOnUiThread
+
+        val executor = loadExecutor
+        if (executor == null || executor.isShutdown) {
+            dismissLoadingDialog()
+            showLoadFailedState()
+            return
+        }
+
+        runCatching {
+            executor.execute {
+                val result = runCatching { loadApplications(initialSelected) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+                    dismissLoadingDialog()
+                    result
+                        .onSuccess { loadedApps ->
+                            appsLoaded = true
+                            loadFailed = false
+                            allApps = loadedApps
+                            updateFilteredApps()
+                        }
+                        .onFailure {
+                            showLoadFailedState()
+                        }
                 }
-                allApps = loadedApps
-                updateFilteredApps()
-                dismissLoadingDialog()
             }
-        }.start()
+        }.onFailure {
+            dismissLoadingDialog()
+            showLoadFailedState()
+        }
+    }
+
+    private fun showLoadFailedState() {
+        appsLoaded = false
+        loadFailed = true
+        allApps = emptyList()
+        adapter.submitList(emptyList())
+        listApps.visibility = View.GONE
+        tvEmptyApps.setText(R.string.settings_app_picker_load_failed)
+        tvEmptyApps.visibility = View.VISIBLE
     }
 
     private fun showLoadingDialog() {
@@ -189,6 +286,9 @@ class AppPickerActivity : AppCompatActivity() {
     }
 
     private fun getInstalledApplications(): List<ApplicationInfo> {
+        installedAppsProvider?.let { provider ->
+            return provider(packageManager)
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             packageManager.getInstalledApplications(
                 PackageManager.ApplicationInfoFlags.of(0)
@@ -200,6 +300,16 @@ class AppPickerActivity : AppCompatActivity() {
     }
 
     private fun updateFilteredApps() {
+        if (loadFailed) {
+            listApps.visibility = View.GONE
+            tvEmptyApps.setText(R.string.settings_app_picker_load_failed)
+            tvEmptyApps.visibility = View.VISIBLE
+            return
+        }
+        if (!appsLoaded) {
+            return
+        }
+
         val query = inputAppSearch.text?.toString()
             ?.trim()
             ?.lowercase(Locale.getDefault())
@@ -212,6 +322,14 @@ class AppPickerActivity : AppCompatActivity() {
                     item.packageName.lowercase(Locale.getDefault()).contains(query))
         }
         adapter.submitList(filteredApps)
+        if (filteredApps.isEmpty()) {
+            listApps.visibility = View.GONE
+            tvEmptyApps.setText(R.string.settings_app_picker_empty)
+            tvEmptyApps.visibility = View.VISIBLE
+        } else {
+            tvEmptyApps.visibility = View.GONE
+            listApps.visibility = View.VISIBLE
+        }
     }
 
     private fun finishWithResult() {
@@ -231,8 +349,15 @@ class AppPickerActivity : AppCompatActivity() {
     private data class AppPackageItem(
         val label: String,
         val packageName: String,
-        val icon: Drawable,
+        val icon: Drawable?,
         val isSystem: Boolean
+    )
+
+    private class AppItemViewHolder(
+        val icon: ImageView,
+        val label: TextView,
+        val packageName: TextView,
+        val switchSelected: MaterialSwitch
     )
 
     private inner class AppPackageAdapter : BaseAdapter() {
@@ -249,15 +374,32 @@ class AppPickerActivity : AppCompatActivity() {
         override fun getItemId(position: Int) = getItem(position).packageName.hashCode().toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView
-                ?: LayoutInflater.from(parent.context)
+            val view: View
+            val holder: AppItemViewHolder
+            if (convertView == null) {
+                view = LayoutInflater.from(parent.context)
                     .inflate(R.layout.item_app_package_picker, parent, false)
+                holder = AppItemViewHolder(
+                    icon = view.findViewById(R.id.ivAppIcon),
+                    label = view.findViewById(R.id.tvAppLabel),
+                    packageName = view.findViewById(R.id.tvAppPackage),
+                    switchSelected = view.findViewById(R.id.switchAppPackage)
+                )
+                view.tag = holder
+            } else {
+                view = convertView
+                holder = view.tag as AppItemViewHolder
+            }
+
             val item = getItem(position)
-            view.findViewById<ImageView>(R.id.ivAppIcon).setImageDrawable(item.icon)
-            view.findViewById<TextView>(R.id.tvAppLabel).text = item.label
-            view.findViewById<TextView>(R.id.tvAppPackage).text = item.packageName
-            view.findViewById<MaterialSwitch>(R.id.switchAppPackage).isChecked =
-                item.packageName in selectedPackages
+            if (item.icon != null) {
+                holder.icon.setImageDrawable(item.icon)
+            } else {
+                holder.icon.setImageResource(android.R.drawable.sym_def_app_icon)
+            }
+            holder.label.text = item.label
+            holder.packageName.text = item.packageName
+            holder.switchSelected.isChecked = item.packageName in selectedPackages
             return view
         }
     }
@@ -267,5 +409,21 @@ class AppPickerActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SELECTED_PACKAGES = "selected_packages"
+        private const val STATE_SELECTED_PACKAGES = "state_selected_packages"
+        private const val STATE_SEARCH_QUERY = "state_search_query"
+        private const val STATE_SHOW_SYSTEM_APPS = "state_show_system_apps"
+
+        @Volatile
+        internal var executorFactory: () -> ExecutorService = {
+            Executors.newSingleThreadExecutor()
+        }
+
+        @Volatile
+        internal var installedAppsProvider: ((PackageManager) -> List<ApplicationInfo>)? = null
+
+        internal fun resetForTesting() {
+            executorFactory = { Executors.newSingleThreadExecutor() }
+            installedAppsProvider = null
+        }
     }
 }
