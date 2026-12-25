@@ -13,6 +13,7 @@
     <string name="action_start_sync">开启自动同步</string>
     <string name="action_stop_sync">停止自动同步</string>
     <string name="action_upload_now">立即上传</string>
+    <string name="action_cancel_upload">取消手动上传</string>
     <string name="action_open_settings">打开设置</string>
     <string name="action_refresh_preview">刷新当前数据</string>
     <string name="action_add_foreground_package">添加应用</string>
@@ -84,8 +85,18 @@
     <string name="settings_discard_changes_message">连接配置中的未保存更改或无效的数值输入将被放弃；已修改的隐私与前台应用过滤设置已立即生效并保留。</string>
     <string name="toast_connection_saved">已保存连接配置</string>
     <string name="toast_sync_started">已开启自动同步，上传间隔为 %1$d 分钟</string>
+    <string name="toast_sync_start_failed">无法启动前台同步服务，请检查系统通知或后台限制</string>
     <string name="toast_sync_stopped">已停止自动同步</string>
     <string name="toast_upload_once_enqueued">已加入上传队列</string>
+    <string name="toast_upload_cancelled">已取消待执行的手动上传，已发送的数据无法撤回</string>
+    <string name="toast_server_url_required">请先在设置中配置有效的服务器 API 地址</string>
+    <string name="manual_upload_status_enqueued">手动上传已排队，等待网络可用</string>
+    <string name="manual_upload_status_running">正在执行手动上传…</string>
+    <string name="manual_upload_status_retrying">手动上传准备重试（第 %1$d/%2$d 次）</string>
+    <string name="manual_upload_status_succeeded">最近手动上传成功：%1$s</string>
+    <string name="manual_upload_status_failed">最近手动上传失败：%1$s（%2$s）</string>
+    <string name="manual_upload_status_failed_no_time">最近手动上传失败：%1$s</string>
+    <string name="manual_upload_status_cancelled">手动上传已取消（已发送的请求无法撤回）</string>
     <string name="toast_request_permission_first">请先获取 Shizuku 授权</string>
     <string name="toast_request_permission_failed">获取 Shizuku 授权失败</string>
     <string name="toast_notification_permission_required">需要允许通知后才能显示前台同步通知</string>

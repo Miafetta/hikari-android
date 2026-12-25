@@ -10,21 +10,30 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.MutableLiveData
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class StatusSyncService : Service() {
     private val executor = Executors.newSingleThreadExecutor()
     private val running = AtomicBoolean(false)
+    private val syncGeneration = AtomicLong(0L)
+    private val activeToken = AtomicReference<UploadCancellationToken?>(null)
+    private val wakeLockGuard = Any()
+    private val notificationLock = Any()
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
@@ -38,53 +47,101 @@ class StatusSyncService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent == null && !AppSettings.isAutoSyncEnabled(applicationContext)) {
+            setServiceActive(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        AppSettings.setAutoSyncEnabled(applicationContext, true)
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
             buildNotification(getString(R.string.notification_sync_starting)),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         )
-        serviceActive.set(true)
-        acquireWakeLock()
+        setServiceActive(true)
 
         if (running.compareAndSet(false, true)) {
-            executor.execute { runSyncLoop() }
+            val generation = syncGeneration.incrementAndGet()
+            executor.execute { runSyncLoop(generation) }
         }
 
         return START_STICKY
     }
 
     override fun onDestroy() {
+        syncGeneration.incrementAndGet()
         running.set(false)
-        serviceActive.set(false)
+        activeToken.getAndSet(null)?.cancel()
+        setServiceActive(false)
         releaseWakeLock()
+        cancelNotification()
         executor.shutdownNow()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun runSyncLoop() {
-        StatusSyncPowerKeeper.applyBestEffort(applicationContext)
+    private fun isGenerationActive(generation: Long): Boolean {
+        return running.get() && syncGeneration.get() == generation
+    }
 
-        while (running.get()) {
+    private fun runSyncLoop(generation: Long) {
+        val powerKeeperToken = UploadCancellationToken()
+        activeToken.set(powerKeeperToken)
+        if (isGenerationActive(generation)) {
+            withBoundedWakeLock {
+                StatusSyncPowerKeeper.applyBestEffort(applicationContext, powerKeeperToken)
+            }
+        }
+        activeToken.compareAndSet(powerKeeperToken, null)
+
+        while (isGenerationActive(generation)) {
+            val token = UploadCancellationToken()
+            activeToken.set(token)
+            if (!isGenerationActive(generation)) {
+                token.cancel()
+                activeToken.compareAndSet(token, null)
+                break
+            }
+
             val startedAt = SystemClock.elapsedRealtime()
-            val result = StatusUploader.upload(applicationContext)
+            val result = withBoundedWakeLock {
+                StatusUploader.upload(
+                    context = applicationContext,
+                    cancellationToken = token
+                )
+            }
+            activeToken.compareAndSet(token, null)
+
+            if (!isGenerationActive(generation) ||
+                token.isCancelled ||
+                result.category == UploadFailureCategory.CANCELLED
+            ) {
+                break
+            }
+
             val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
             val message = if (result.success) {
                 getString(R.string.notification_sync_last_success, time)
             } else {
                 getString(R.string.notification_sync_last_failed, result.message, time)
             }
-            updateNotification(message)
-            sleepUntilNextUpload(startedAt)
+
+            if (!isGenerationActive(generation) || token.isCancelled) {
+                break
+            }
+            updateNotification(generation, message)
+            sleepUntilNextUpload(generation, startedAt)
         }
     }
 
-    private fun sleepUntilNextUpload(uploadStartedAt: Long) {
-        val intervalMinutes = AppSettings.uploadIntervalMinutes(applicationContext).coerceAtLeast(1)
-        val nextUploadAt = uploadStartedAt + TimeUnit.MINUTES.toMillis(intervalMinutes)
-        while (running.get()) {
+    private fun sleepUntilNextUpload(generation: Long, uploadStartedAt: Long) {
+        while (isGenerationActive(generation)) {
+            val intervalMinutes = AppSettings.uploadIntervalMinutes(applicationContext)
+                .coerceAtLeast(AppSettings.MIN_UPLOAD_INTERVAL_MINUTES)
+            val nextUploadAt = uploadStartedAt + TimeUnit.MINUTES.toMillis(intervalMinutes)
             val remainingMillis = nextUploadAt - SystemClock.elapsedRealtime()
             if (remainingMillis <= 0) {
                 return
@@ -94,43 +151,72 @@ class StatusSyncService : Service() {
                 Thread.sleep(sleepMillis)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                running.set(false)
+                if (syncGeneration.get() == generation) {
+                    running.set(false)
+                }
                 return
             }
         }
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) {
-            return
+    private inline fun <T> withBoundedWakeLock(block: () -> T): T {
+        acquireWakeLock()
+        return try {
+            block()
+        } finally {
+            releaseWakeLock()
         }
+    }
 
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = powerManager.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "$packageName:hikari-sync"
-        ).apply {
-            setReferenceCounted(false)
-            acquire()
+    private fun acquireWakeLock() {
+        synchronized(wakeLockGuard) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val current = wakeLock ?: powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "$packageName:hikari-sync"
+            ).apply {
+                setReferenceCounted(false)
+            }.also { wakeLock = it }
+            current.acquire(UPLOAD_WAKE_LOCK_TIMEOUT_MS)
         }
     }
 
     private fun releaseWakeLock() {
-        wakeLock?.takeIf { it.isHeld }?.release()
-        wakeLock = null
+        synchronized(wakeLockGuard) {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        }
     }
 
     private fun stopSyncService() {
+        AppSettings.setAutoSyncEnabled(applicationContext, false)
+        syncGeneration.incrementAndGet()
         running.set(false)
-        serviceActive.set(false)
+        activeToken.getAndSet(null)?.cancel()
+        setServiceActive(false)
         releaseWakeLock()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        cancelNotification()
         stopSelf()
     }
 
-    private fun updateNotification(content: String) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(content))
+    private fun updateNotification(generation: Long, content: String) {
+        synchronized(notificationLock) {
+            if (!isGenerationActive(generation) || !serviceActive.get()) {
+                return
+            }
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            manager.notify(NOTIFICATION_ID, buildNotification(content))
+        }
+    }
+
+    private fun cancelNotification() {
+        synchronized(notificationLock) {
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            }
+        }
     }
 
     private fun buildNotification(content: String): Notification {
@@ -172,29 +258,58 @@ class StatusSyncService : Service() {
             getString(R.string.notification_sync_channel),
             NotificationManager.IMPORTANCE_LOW
         )
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
     }
 
     companion object {
         private val serviceActive = AtomicBoolean(false)
-        private const val ACTION_START = "cafe.miafetta.hikari.action.START_SYNC"
-        private const val ACTION_STOP = "cafe.miafetta.hikari.action.STOP_SYNC"
-        private const val NOTIFICATION_CHANNEL_ID = "hikari_foreground"
-        private const val NOTIFICATION_ID = 2001
-        private const val SLEEP_CHUNK_MILLIS = 5_000L
+        private val _runningState = MutableLiveData(false)
+        val runningState: LiveData<Boolean> = _runningState
 
-        fun start(context: Context) {
-            serviceActive.set(true)
-            val intent = Intent(context, StatusSyncService::class.java).setAction(ACTION_START)
-            ContextCompat.startForegroundService(context, intent)
+        internal const val ACTION_START = "cafe.miafetta.hikari.action.START_SYNC"
+        internal const val ACTION_STOP = "cafe.miafetta.hikari.action.STOP_SYNC"
+        private const val NOTIFICATION_CHANNEL_ID = "hikari_foreground"
+        internal const val NOTIFICATION_ID = 2001
+        private const val SLEEP_CHUNK_MILLIS = 5_000L
+        private const val UPLOAD_WAKE_LOCK_TIMEOUT_MS = 120_000L
+
+        fun start(context: Context): Boolean {
+            val appContext = context.applicationContext ?: context
+            AppSettings.setAutoSyncEnabled(appContext, true)
+            setServiceActive(true)
+            val intent = Intent(appContext, StatusSyncService::class.java).setAction(ACTION_START)
+            return runCatching {
+                ContextCompat.startForegroundService(appContext, intent)
+                true
+            }.getOrElse {
+                AppSettings.setAutoSyncEnabled(appContext, false)
+                setServiceActive(false)
+                false
+            }
         }
 
         fun stop(context: Context) {
-            serviceActive.set(false)
-            val intent = Intent(context, StatusSyncService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            val appContext = context.applicationContext ?: context
+            AppSettings.setAutoSyncEnabled(appContext, false)
+            setServiceActive(false)
+            runCatching {
+                appContext.stopService(Intent(appContext, StatusSyncService::class.java))
+            }
         }
 
         fun isRunning(): Boolean = serviceActive.get()
+
+        internal fun resetForTesting() {
+            setServiceActive(false)
+        }
+
+        private fun setServiceActive(active: Boolean) {
+            serviceActive.set(active)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                _runningState.value = active
+            } else {
+                _runningState.postValue(active)
+            }
+        }
     }
 }

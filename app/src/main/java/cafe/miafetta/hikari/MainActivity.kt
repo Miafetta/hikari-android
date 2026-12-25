@@ -17,23 +17,27 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.google.android.material.color.MaterialColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import kotlin.concurrent.thread
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvStatus: TextView
     private lateinit var tvLastUpdated: TextView
+    private lateinit var tvManualUploadStatus: TextView
     private lateinit var tvModelValue: TextView
     private lateinit var tvBatteryValue: TextView
     private lateinit var tvCurrentAppPackageValue: TextView
@@ -45,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRefresh: Button
     private lateinit var btnStart: Button
     private lateinit var btnStop: Button
+    private lateinit var btnCancelUpload: Button
 
     private var syncControlsInitialized = false
     private var syncControlsShowingStop = false
@@ -72,6 +77,8 @@ class MainActivity : AppCompatActivity() {
         btnStart = findViewById(R.id.btnStart)
         btnStop = findViewById(R.id.btnStop)
         val btnUploadNow = findViewById<Button>(R.id.btnUploadNow)
+        tvManualUploadStatus = findViewById(R.id.tvManualUploadStatus)
+        btnCancelUpload = findViewById(R.id.btnCancelUpload)
         val btnSettings = findViewById<Button>(R.id.btnSettings)
         btnRefresh = findViewById(R.id.btnRefresh)
         tvLastUpdated = findViewById(R.id.tvLastUpdated)
@@ -112,7 +119,12 @@ class MainActivity : AppCompatActivity() {
         btnUploadNow.setOnClickListener {
             when (ShizukuShell.status()) {
                 ShizukuStatus.AUTHORIZED -> {
-                    enqueueImmediateUpload()
+                    val settings = AppSettings.snapshot(this)
+                    if (!hasValidConfiguredServerUrl(settings)) {
+                        AppToast.show(this, R.string.toast_server_url_required)
+                        return@setOnClickListener
+                    }
+                    enqueueImmediateUpload(settings)
                     AppToast.show(this, R.string.toast_upload_once_enqueued)
                 }
 
@@ -125,6 +137,11 @@ class MainActivity : AppCompatActivity() {
                     updateStatus()
                 }
             }
+        }
+
+        btnCancelUpload.setOnClickListener {
+            WorkManager.getInstance(this).cancelUniqueWork(StatusWorker.UPLOAD_NOW_WORK_NAME)
+            AppToast.show(this, R.string.toast_upload_cancelled)
         }
 
         btnSettings.setOnClickListener {
@@ -144,6 +161,17 @@ class MainActivity : AppCompatActivity() {
                     AppToast.show(this, R.string.toast_shizuku_not_running)
                 }
             }
+        }
+
+        StatusSyncService.runningState.observe(this) {
+            updateSyncControls()
+        }
+        runCatching {
+            WorkManager.getInstance(this)
+                .getWorkInfosForUniqueWorkLiveData(StatusWorker.UPLOAD_NOW_WORK_NAME)
+                .observe(this) { workInfos ->
+                    renderManualUploadStatus(workInfos)
+                }
         }
         updateSyncControls()
     }
@@ -220,6 +248,71 @@ class MainActivity : AppCompatActivity() {
                 updatedFromSettings = true
             )
         }
+    }
+
+    private fun renderManualUploadStatus(workInfos: List<WorkInfo>?) {
+        val info = workInfos?.firstOrNull()
+        if (info == null) {
+            tvManualUploadStatus.visibility = View.GONE
+            btnCancelUpload.visibility = View.GONE
+            return
+        }
+
+        val isActive = info.state == WorkInfo.State.ENQUEUED ||
+            info.state == WorkInfo.State.RUNNING ||
+            info.state == WorkInfo.State.BLOCKED
+        btnCancelUpload.visibility = if (isActive) View.VISIBLE else View.GONE
+
+        val maxAttempts = StatusWorker.MAX_RETRY_ATTEMPTS + 1
+        val statusText = when (info.state) {
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> {
+                if (info.runAttemptCount > 0) {
+                    val nextAttempt = (info.runAttemptCount + 1).coerceAtMost(maxAttempts)
+                    getString(R.string.manual_upload_status_retrying, nextAttempt, maxAttempts)
+                } else {
+                    getString(R.string.manual_upload_status_enqueued)
+                }
+            }
+
+            WorkInfo.State.RUNNING -> {
+                if (info.runAttemptCount > 0) {
+                    val currentAttempt = (info.runAttemptCount + 1).coerceAtMost(maxAttempts)
+                    getString(R.string.manual_upload_status_retrying, currentAttempt, maxAttempts)
+                } else {
+                    getString(R.string.manual_upload_status_running)
+                }
+            }
+
+            WorkInfo.State.SUCCEEDED -> {
+                val finishedAt = info.outputData.getLong(StatusWorker.KEY_FINISHED_AT_MILLIS, 0L)
+                val timestamp = formatTimeMillis(
+                    if (finishedAt > 0L) finishedAt else System.currentTimeMillis()
+                )
+                getString(R.string.manual_upload_status_succeeded, timestamp)
+            }
+
+            WorkInfo.State.FAILED -> {
+                val reason = info.outputData.getString(StatusWorker.KEY_RESULT_MESSAGE)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: getString(R.string.preview_failed)
+                val finishedAt = info.outputData.getLong(StatusWorker.KEY_FINISHED_AT_MILLIS, 0L)
+                if (finishedAt > 0L) {
+                    getString(
+                        R.string.manual_upload_status_failed,
+                        formatTimeMillis(finishedAt),
+                        reason
+                    )
+                } else {
+                    getString(R.string.manual_upload_status_failed_no_time, reason)
+                }
+            }
+
+            WorkInfo.State.CANCELLED -> {
+                getString(R.string.manual_upload_status_cancelled)
+            }
+        }
+        tvManualUploadStatus.text = statusText
+        tvManualUploadStatus.visibility = View.VISIBLE
     }
 
     private fun applyContentInsets() {
@@ -521,8 +614,7 @@ class MainActivity : AppCompatActivity() {
         val uploadPreview = rawSnapshot.toUploadPreview(settings) { packageName ->
             DeviceStatusSnapshot.resolveAppLabel(this, packageName)
         }
-        val timeText = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-            .format(Date(collectedAtMillis))
+        val timeText = formatTimeMillis(collectedAtMillis)
         val baseStatus = if (updatedFromSettings) {
             getString(R.string.preview_updated_with_settings, timeText)
         } else {
@@ -532,6 +624,10 @@ class MainActivity : AppCompatActivity() {
         renderPreviewFields(uploadPreview)
         lastRenderedPrivacyVersion = settings.privacyVersion
         lastRenderedConfigVersion = settings.configVersion
+    }
+
+    private fun formatTimeMillis(millis: Long): String {
+        return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(millis))
     }
 
     private fun appendDelaySuffix(baseStatus: String, delayMinutes: Long): String {
@@ -607,7 +703,16 @@ class MainActivity : AppCompatActivity() {
             .let { if (it.length > 360) it.take(360) + "\n..." else it }
     }
 
+    private fun hasValidConfiguredServerUrl(settings: SettingsSnapshot): Boolean {
+        return settings.serverUrl.isNotBlank() && AppSettings.isValidServerUrl(settings.serverUrl)
+    }
+
     private fun startForegroundSync() {
+        val settings = AppSettings.snapshot(this)
+        if (!hasValidConfiguredServerUrl(settings)) {
+            AppToast.show(this, R.string.toast_server_url_required)
+            return
+        }
         if (!ensureNotificationPermission()) {
             return
         }
@@ -615,18 +720,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startForegroundSyncService() {
-        WorkManager.getInstance(this).cancelUniqueWork(StatusWorker.RECURRING_WORK_NAME)
-        thread {
-            StatusSyncPowerKeeper.applyBestEffort(applicationContext)
+        val settings = AppSettings.snapshot(this)
+        if (!hasValidConfiguredServerUrl(settings)) {
+            AppToast.show(this, R.string.toast_server_url_required)
+            return
         }
-        StatusSyncService.start(this)
+        runCatching {
+            WorkManager.getInstance(this).cancelUniqueWork(StatusWorker.RECURRING_WORK_NAME)
+        }
+        val started = StatusSyncService.start(this)
         updateSyncControls()
-        val interval = AppSettings.uploadIntervalMinutes(this)
-        AppToast.show(
-            this,
-            getString(R.string.toast_sync_started, interval),
-            android.widget.Toast.LENGTH_LONG
-        )
+        if (started) {
+            AppToast.show(
+                this,
+                getString(R.string.toast_sync_started, settings.uploadIntervalMinutes),
+                android.widget.Toast.LENGTH_LONG
+            )
+        } else {
+            AppToast.show(this, R.string.toast_sync_start_failed)
+        }
     }
 
     private fun ensureNotificationPermission(): Boolean {
@@ -644,13 +756,23 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
-    private fun enqueueImmediateUpload() {
+    private fun enqueueImmediateUpload(settings: SettingsSnapshot) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
         val workRequest = OneTimeWorkRequestBuilder<StatusWorker>()
             .setConstraints(constraints)
+            .setInputData(
+                workDataOf(
+                    StatusWorker.KEY_ENQUEUED_CONNECTION_VERSION to settings.connectionVersion
+                )
+            )
+            .setBackoffCriteria(
+                BackoffPolicy.EXPONENTIAL,
+                StatusWorker.INITIAL_BACKOFF_SECONDS,
+                TimeUnit.SECONDS
+            )
             .build()
 
         WorkManager.getInstance(this).enqueueUniqueWork(

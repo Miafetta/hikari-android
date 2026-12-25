@@ -43,6 +43,7 @@ object AppSettings {
     private const val KEY_CONFIG_VERSION = "config_version"
     private const val KEY_CONNECTION_VERSION = "connection_version"
     private const val KEY_PRIVACY_VERSION = "privacy_version"
+    private const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
 
     private val lock = Any()
     private val validUrlSchemes = setOf("http", "https")
@@ -72,6 +73,20 @@ object AppSettings {
 
     fun foregroundFilterPackages(context: Context): Set<String> =
         snapshot(context).foregroundFilterPackages
+
+    fun isAutoSyncEnabled(context: Context): Boolean {
+        return synchronized(lock) {
+            prefs(context).getBoolean(KEY_AUTO_SYNC_ENABLED, false)
+        }
+    }
+
+    fun setAutoSyncEnabled(context: Context, enabled: Boolean) {
+        synchronized(lock) {
+            prefs(context).edit(commit = true) {
+                putBoolean(KEY_AUTO_SYNC_ENABLED, enabled)
+            }
+        }
+    }
 
     fun saveConnection(
         context: Context,
