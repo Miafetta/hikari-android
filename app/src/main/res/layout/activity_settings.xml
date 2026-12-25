@@ -25,7 +25,7 @@
                 android:id="@+id/btnBack"
                 style="@style/HikariIconButton"
                 android:layout_marginEnd="8dp"
-                android:contentDescription="@string/settings_title"
+                android:contentDescription="@string/action_back"
                 app:icon="@drawable/ic_arrow_back_24"
                 app:iconGravity="textStart" />
 
@@ -167,6 +167,7 @@
                     </com.google.android.material.textfield.TextInputLayout>
 
                     <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/layoutUploadToken"
                         style="@style/HikariTextInputLayout"
                         android:layout_marginTop="12dp"
                         android:hint="@string/settings_upload_token"
@@ -178,6 +179,20 @@
                             android:inputType="textPassword"
                             android:singleLine="true" />
                     </com.google.android.material.textfield.TextInputLayout>
+
+                    <TextView
+                        android:id="@+id/tvConnectionStatus"
+                        style="@style/HikariCardSubtitle"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/settings_connection_status_empty" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSaveConnection"
+                        style="@style/HikariButton"
+                        android:layout_width="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:gravity="center"
+                        android:text="@string/action_save_connection" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -243,7 +258,9 @@
                         android:id="@+id/layoutDisplayDelay"
                         style="@style/HikariTextInputLayout"
                         android:layout_marginTop="12dp"
-                        android:hint="@string/settings_display_delay">
+                        android:hint="@string/settings_display_delay"
+                        app:helperText="@string/settings_display_delay_helper"
+                        app:helperTextEnabled="true">
 
                         <com.google.android.material.textfield.TextInputEditText
                             android:id="@+id/inputDisplayDelay"
@@ -298,6 +315,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="40dp"
                         android:layout_marginStart="12dp"
+                        android:contentDescription="@string/settings_privacy_section"
                         android:gravity="center"
                         android:minHeight="40dp"
                         android:text=""
@@ -420,21 +438,26 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
+                            android:gravity="center_vertical"
                             android:orientation="horizontal">
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnAddForegroundPackage"
                                 style="@style/HikariButton"
-                                android:layout_width="wrap_content"
+                                android:layout_width="0dp"
+                                android:layout_weight="1"
                                 android:gravity="center"
+                                android:minWidth="0dp"
                                 android:text="@string/action_add_foreground_package" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnClearForegroundPackages"
                                 style="@style/HikariSecondaryButton"
-                                android:layout_width="wrap_content"
+                                android:layout_width="0dp"
                                 android:layout_marginStart="8dp"
+                                android:layout_weight="1"
                                 android:gravity="center"
+                                android:minWidth="0dp"
                                 android:text="@string/action_clear_foreground_packages" />
                         </LinearLayout>
                     </LinearLayout>

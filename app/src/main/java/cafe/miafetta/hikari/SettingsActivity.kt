@@ -3,6 +3,7 @@ package cafe.miafetta.hikari
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -17,27 +18,34 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import rikka.shizuku.Shizuku
-import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var tvPermissionStatus: TextView
     private lateinit var ivPermissionIcon: ImageView
     private lateinit var layoutServerUrl: TextInputLayout
+    private lateinit var layoutUploadToken: TextInputLayout
     private lateinit var layoutUploadInterval: TextInputLayout
     private lateinit var layoutDisplayDelay: TextInputLayout
     private lateinit var inputServerUrl: TextInputEditText
     private lateinit var inputUploadToken: TextInputEditText
+    private lateinit var tvConnectionStatus: TextView
+    private lateinit var btnSaveConnection: Button
     private lateinit var inputUploadInterval: TextInputEditText
     private lateinit var inputDisplayDelay: TextInputEditText
     private lateinit var switchPrivateMode: MaterialSwitch
@@ -49,8 +57,28 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var tvForegroundFilterHint: TextView
     private lateinit var foregroundPackageControls: View
     private lateinit var tvForegroundPackages: TextView
+
+    private var isBindingState = false
     private var currentForegroundFilterMode = AppSettings.FOREGROUND_FILTER_NONE
     private val foregroundPackages = linkedSetOf<String>()
+    private var savedServerUrl = AppSettings.DEFAULT_SERVER_URL
+    private var savedUploadToken = AppSettings.DEFAULT_UPLOAD_TOKEN
+    private val activeAnimators = mutableListOf<ValueAnimator>()
+    private var labelExecutor: ExecutorService? = null
+    private var labelLoadGeneration = 0L
+    private var discardDialog: AlertDialog? = null
+
+    private val packagePickerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != Activity.RESULT_OK) {
+                return@registerForActivityResult
+            }
+            val selectedPackages = result.data
+                ?.getStringArrayListExtra(AppPickerActivity.EXTRA_SELECTED_PACKAGES)
+                .orEmpty()
+            applyForegroundPackages(selectedPackages)
+        }
+
     private val permissionResultListener =
         Shizuku.OnRequestPermissionResultListener { _, grantResult ->
             updatePermissionStatus()
@@ -65,14 +93,18 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
         applyContentInsets()
         setupTopBarScrollBehavior()
+        labelExecutor = Executors.newSingleThreadExecutor()
 
         tvPermissionStatus = findViewById(R.id.tvPermissionStatus)
         ivPermissionIcon = findViewById(R.id.ivPermissionIcon)
         layoutServerUrl = findViewById(R.id.layoutServerUrl)
+        layoutUploadToken = findViewById(R.id.layoutUploadToken)
         layoutUploadInterval = findViewById(R.id.layoutUploadInterval)
         layoutDisplayDelay = findViewById(R.id.layoutDisplayDelay)
         inputServerUrl = findViewById(R.id.inputServerUrl)
         inputUploadToken = findViewById(R.id.inputUploadToken)
+        tvConnectionStatus = findViewById(R.id.tvConnectionStatus)
+        btnSaveConnection = findViewById(R.id.btnSaveConnection)
         inputUploadInterval = findViewById(R.id.inputUploadInterval)
         inputDisplayDelay = findViewById(R.id.inputDisplayDelay)
         switchPrivateMode = findViewById(R.id.switchPrivateMode)
@@ -90,33 +122,27 @@ class SettingsActivity : AppCompatActivity() {
         val btnClearForegroundPackages = findViewById<Button>(R.id.btnClearForegroundPackages)
 
         updatePermissionStatus()
-        inputServerUrl.setText(AppSettings.serverUrl(this))
-        inputUploadToken.setText(AppSettings.uploadToken(this))
-        inputUploadInterval.setText(
-            String.format(Locale.getDefault(), "%d", AppSettings.uploadIntervalMinutes(this))
-        )
-        inputDisplayDelay.setText(
-            String.format(Locale.getDefault(), "%d", AppSettings.displayDelayMinutes(this))
-        )
-        switchPrivateMode.isChecked = AppSettings.privateMode(this)
-        foregroundPackages.addAll(AppSettings.foregroundFilterPackages(this))
-        currentForegroundFilterMode = AppSettings.foregroundFilterMode(this)
-        updateForegroundPackagesText()
-        updateForegroundFilterUi()
-        updateForegroundFilterSegment(false)
-        setupAutoSave()
+        bindInitialState(savedInstanceState)
+        setupInputListeners()
 
         runCatching {
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
         }
 
-        btnBack.setOnClickListener { finish() }
+        btnBack.setOnClickListener { handleNavigateBack() }
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    handleNavigateBack()
+                }
+            }
+        )
         btnRequestPermission.setOnClickListener { handlePermissionRequest() }
+        btnSaveConnection.setOnClickListener { saveConnection() }
         btnAddForegroundPackage.setOnClickListener { showPackagePicker() }
         btnClearForegroundPackages.setOnClickListener {
-            foregroundPackages.clear()
-            updateForegroundPackagesText()
-            saveSettingsIfValid()
+            applyForegroundPackages(emptyList())
         }
     }
 
@@ -125,26 +151,125 @@ class SettingsActivity : AppCompatActivity() {
         updatePermissionStatus()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_DRAFT_SERVER_URL, inputServerUrl.text?.toString().orEmpty())
+        outState.putString(STATE_DRAFT_UPLOAD_TOKEN, inputUploadToken.text?.toString().orEmpty())
+        outState.putString(
+            STATE_DRAFT_UPLOAD_INTERVAL,
+            inputUploadInterval.text?.toString().orEmpty()
+        )
+        outState.putString(
+            STATE_DRAFT_DISPLAY_DELAY,
+            inputDisplayDelay.text?.toString().orEmpty()
+        )
+        outState.putString(STATE_FOREGROUND_FILTER_MODE, currentForegroundFilterMode)
+        outState.putStringArrayList(STATE_FOREGROUND_PACKAGES, ArrayList(foregroundPackages))
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        isBindingState = true
+        try {
+            super.onRestoreInstanceState(savedInstanceState)
+            val snapshot = AppSettings.snapshot(this)
+            savedServerUrl = snapshot.serverUrl
+            savedUploadToken = snapshot.uploadToken
+
+            savedInstanceState.getString(STATE_DRAFT_SERVER_URL)?.let { draft ->
+                if (inputServerUrl.text?.toString() != draft) {
+                    inputServerUrl.setText(draft)
+                }
+            }
+            savedInstanceState.getString(STATE_DRAFT_UPLOAD_TOKEN)?.let { draft ->
+                if (inputUploadToken.text?.toString() != draft) {
+                    inputUploadToken.setText(draft)
+                }
+            }
+            savedInstanceState.getString(STATE_DRAFT_UPLOAD_INTERVAL)?.let { draft ->
+                if (inputUploadInterval.text?.toString() != draft) {
+                    inputUploadInterval.setText(draft)
+                }
+            }
+            savedInstanceState.getString(STATE_DRAFT_DISPLAY_DELAY)?.let { draft ->
+                if (inputDisplayDelay.text?.toString() != draft) {
+                    inputDisplayDelay.setText(draft)
+                }
+            }
+            switchPrivateMode.isChecked = snapshot.privateMode
+
+            foregroundPackages.clear()
+            val restoredPackages = savedInstanceState
+                .getStringArrayList(STATE_FOREGROUND_PACKAGES)
+                ?: snapshot.foregroundFilterPackages
+            foregroundPackages.addAll(restoredPackages)
+
+            currentForegroundFilterMode = savedInstanceState
+                .getString(STATE_FOREGROUND_FILTER_MODE)
+                ?.takeIf { it in validFilterModes }
+                ?: snapshot.foregroundFilterMode
+
+            updateForegroundPackagesText()
+            updateForegroundFilterUi()
+            updateForegroundFilterSegment(false)
+            refreshValidationAndConnectionUi()
+        } finally {
+            isBindingState = false
+        }
+    }
+
     override fun onDestroy() {
+        cancelActiveAnimators()
+        discardDialog?.dismiss()
+        discardDialog = null
+        labelExecutor?.shutdownNow()
+        labelExecutor = null
         runCatching {
             Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         }
         super.onDestroy()
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_PICK_FOREGROUND_PACKAGES || resultCode != Activity.RESULT_OK) {
-            return
+    private fun bindInitialState(savedInstanceState: Bundle?) {
+        isBindingState = true
+        try {
+            val snapshot = AppSettings.snapshot(this)
+            savedServerUrl = snapshot.serverUrl
+            savedUploadToken = snapshot.uploadToken
+
+            inputServerUrl.setText(
+                savedInstanceState?.getString(STATE_DRAFT_SERVER_URL) ?: snapshot.serverUrl
+            )
+            inputUploadToken.setText(
+                savedInstanceState?.getString(STATE_DRAFT_UPLOAD_TOKEN) ?: snapshot.uploadToken
+            )
+            inputUploadInterval.setText(
+                savedInstanceState?.getString(STATE_DRAFT_UPLOAD_INTERVAL)
+                    ?: snapshot.uploadIntervalMinutes.toString()
+            )
+            inputDisplayDelay.setText(
+                savedInstanceState?.getString(STATE_DRAFT_DISPLAY_DELAY)
+                    ?: snapshot.displayDelayMinutes.toString()
+            )
+            switchPrivateMode.isChecked = snapshot.privateMode
+
+            foregroundPackages.clear()
+            val initialPackages = savedInstanceState
+                ?.getStringArrayList(STATE_FOREGROUND_PACKAGES)
+                ?: snapshot.foregroundFilterPackages
+            foregroundPackages.addAll(initialPackages)
+
+            currentForegroundFilterMode = savedInstanceState
+                ?.getString(STATE_FOREGROUND_FILTER_MODE)
+                ?.takeIf { it in validFilterModes }
+                ?: snapshot.foregroundFilterMode
+
+            updateForegroundPackagesText()
+            updateForegroundFilterUi()
+            updateForegroundFilterSegment(false)
+            refreshValidationAndConnectionUi()
+        } finally {
+            isBindingState = false
         }
-        val selectedPackages = data
-            ?.getStringArrayListExtra(AppPickerActivity.EXTRA_SELECTED_PACKAGES)
-            .orEmpty()
-        foregroundPackages.clear()
-        foregroundPackages.addAll(selectedPackages.sorted())
-        updateForegroundPackagesText()
-        saveSettingsIfValid()
     }
 
     private fun applyContentInsets() {
@@ -153,6 +278,7 @@ class SettingsActivity : AppCompatActivity() {
         val rootScroll = findViewById<ScrollView>(R.id.settingsRootScroll)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             topBar.setPadding(
                 topBar.paddingLeft,
                 systemBars.top,
@@ -163,7 +289,7 @@ class SettingsActivity : AppCompatActivity() {
                 rootScroll.paddingLeft,
                 rootScroll.paddingTop,
                 rootScroll.paddingRight,
-                0
+                maxOf(systemBars.bottom, ime.bottom)
             )
             insets
         }
@@ -206,20 +332,28 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupAutoSave() {
-        val watcher = object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                saveSettingsIfValid()
+    private fun setupInputListeners() {
+        val connectionWatcher = simpleAfterTextChanged {
+            if (!isBindingState) {
+                updateConnectionStatusUi()
+            }
+        }
+        inputServerUrl.addTextChangedListener(connectionWatcher)
+        inputUploadToken.addTextChangedListener(connectionWatcher)
+
+        inputUploadInterval.addTextChangedListener(
+            simpleAfterTextChanged { handleUploadIntervalChanged() }
+        )
+        inputDisplayDelay.addTextChangedListener(
+            simpleAfterTextChanged { handleDisplayDelayChanged() }
+        )
+
+        switchPrivateMode.setOnCheckedChangeListener { _, isChecked ->
+            if (!isBindingState) {
+                AppSettings.savePrivateMode(this, isChecked)
             }
         }
 
-        inputServerUrl.addTextChangedListener(watcher)
-        inputUploadToken.addTextChangedListener(watcher)
-        inputUploadInterval.addTextChangedListener(watcher)
-        inputDisplayDelay.addTextChangedListener(watcher)
-        switchPrivateMode.setOnCheckedChangeListener { _, _ -> saveSettingsIfValid() }
         btnForegroundFilterNone.setOnClickListener {
             setForegroundFilterMode(AppSettings.FOREGROUND_FILTER_NONE, true)
         }
@@ -231,59 +365,202 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveSettingsIfValid(): Boolean {
-        val serverUrl = inputServerUrl.text?.toString()?.trim().orEmpty()
-        val uploadToken = inputUploadToken.text?.toString()?.trim().orEmpty()
-        val intervalText = inputUploadInterval.text?.toString()?.trim().orEmpty()
-        val displayDelayText = inputDisplayDelay.text?.toString()?.trim().orEmpty()
-        clearInputErrors()
+    private fun simpleAfterTextChanged(action: () -> Unit): TextWatcher {
+        return object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) =
+                Unit
 
-        if (!isValidHttpUrl(serverUrl)) {
-            layoutServerUrl.error = getString(R.string.settings_error_server_url)
-            return false
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+                Unit
+
+            override fun afterTextChanged(s: Editable?) {
+                action()
+            }
         }
+    }
 
-        val enteredInterval = intervalText.toLongOrNull()
-        if (enteredInterval == null || enteredInterval <= 0) {
+    private fun currentDraftServerUrl(): String =
+        inputServerUrl.text?.toString()?.trim().orEmpty()
+
+    private fun currentDraftUploadToken(): String =
+        inputUploadToken.text?.toString()?.trim().orEmpty()
+
+    private fun hasUnsavedConnectionDraft(): Boolean {
+        return currentDraftServerUrl() != savedServerUrl ||
+            currentDraftUploadToken() != savedUploadToken
+    }
+
+    private fun parseUploadIntervalDraft(): Long? {
+        val text = inputUploadInterval.text?.toString()?.trim().orEmpty()
+        val value = text.toLongOrNull() ?: return null
+        return value.takeIf {
+            it in AppSettings.MIN_UPLOAD_INTERVAL_MINUTES..AppSettings.MAX_UPLOAD_INTERVAL_MINUTES
+        }
+    }
+
+    private fun parseDisplayDelayDraft(): Long? {
+        val text = inputDisplayDelay.text?.toString()?.trim().orEmpty()
+        val value = text.toLongOrNull() ?: return null
+        return value.takeIf {
+            it in AppSettings.MIN_DISPLAY_DELAY_MINUTES..AppSettings.MAX_DISPLAY_DELAY_MINUTES
+        }
+    }
+
+    private fun handleUploadIntervalChanged() {
+        if (isBindingState) {
+            return
+        }
+        val parsed = parseUploadIntervalDraft()
+        if (parsed == null) {
             layoutUploadInterval.error = getString(R.string.settings_error_upload_interval)
-            return false
+            return
         }
-
-        val displayDelay = displayDelayText.toLongOrNull()
-        if (displayDelay == null || displayDelay < 0) {
-            layoutDisplayDelay.error = getString(R.string.settings_error_display_delay)
-            return false
-        }
-
-        AppSettings.save(
-            this,
-            serverUrl,
-            uploadToken,
-            enteredInterval,
-            displayDelay,
-            switchPrivateMode.isChecked,
-            selectedForegroundFilterMode(),
-            foregroundPackages
-        )
-        return true
-    }
-
-    private fun clearInputErrors() {
-        layoutServerUrl.error = null
         layoutUploadInterval.error = null
-        layoutDisplayDelay.error = null
-    }
-
-    private fun isValidHttpUrl(value: String): Boolean {
-        if (value.isBlank()) {
-            return true
+        if (parsed != AppSettings.uploadIntervalMinutes(this)) {
+            AppSettings.saveUploadInterval(this, parsed)
         }
-        val uri = runCatching { value.toUri() }.getOrNull() ?: return false
-        return uri.host?.isNotBlank() == true && uri.scheme in listOf("http", "https")
     }
 
-    private fun selectedForegroundFilterMode(): String {
-        return currentForegroundFilterMode
+    private fun handleDisplayDelayChanged() {
+        if (isBindingState) {
+            return
+        }
+        val parsed = parseDisplayDelayDraft()
+        if (parsed == null) {
+            layoutDisplayDelay.error = getString(R.string.settings_error_display_delay)
+            return
+        }
+        layoutDisplayDelay.error = null
+        if (parsed != AppSettings.displayDelayMinutes(this)) {
+            AppSettings.saveDisplayDelay(this, parsed)
+        }
+    }
+
+    private fun refreshValidationAndConnectionUi() {
+        layoutUploadInterval.error = if (parseUploadIntervalDraft() == null) {
+            getString(R.string.settings_error_upload_interval)
+        } else {
+            null
+        }
+        layoutDisplayDelay.error = if (parseDisplayDelayDraft() == null) {
+            getString(R.string.settings_error_display_delay)
+        } else {
+            null
+        }
+        updateConnectionStatusUi()
+    }
+
+    private fun updateConnectionStatusUi() {
+        val draftUrl = currentDraftServerUrl()
+        val isValidUrl = AppSettings.isValidServerUrl(draftUrl)
+        val isDirty = hasUnsavedConnectionDraft()
+
+        if (!isValidUrl) {
+            layoutServerUrl.error = getString(R.string.settings_error_server_url)
+            tvConnectionStatus.setText(R.string.settings_connection_status_invalid)
+            updateConnectionStatusTextColor(isWarning = true)
+            btnSaveConnection.isEnabled = true
+            return
+        }
+
+        layoutServerUrl.error = null
+        if (isDirty) {
+            val isCleartext = AppSettings.isCleartextHttpUrl(draftUrl)
+            tvConnectionStatus.setText(
+                if (isCleartext) {
+                    R.string.settings_connection_status_unsaved_http
+                } else {
+                    R.string.settings_connection_status_unsaved
+                }
+            )
+            updateConnectionStatusTextColor(isWarning = isCleartext)
+            btnSaveConnection.isEnabled = true
+            return
+        }
+
+        when {
+            savedServerUrl.isEmpty() -> {
+                tvConnectionStatus.setText(R.string.settings_connection_status_empty)
+                updateConnectionStatusTextColor(isWarning = false)
+            }
+
+            AppSettings.isCleartextHttpUrl(savedServerUrl) -> {
+                tvConnectionStatus.setText(R.string.settings_connection_status_saved_http)
+                updateConnectionStatusTextColor(isWarning = true)
+            }
+
+            else -> {
+                tvConnectionStatus.setText(R.string.settings_connection_status_saved_https)
+                updateConnectionStatusTextColor(isWarning = false)
+            }
+        }
+        btnSaveConnection.isEnabled = false
+    }
+
+    private fun updateConnectionStatusTextColor(isWarning: Boolean) {
+        val colorAttr = if (isWarning) {
+            androidx.appcompat.R.attr.colorError
+        } else {
+            com.google.android.material.R.attr.colorOnSurfaceVariant
+        }
+        tvConnectionStatus.setTextColor(MaterialColors.getColor(tvConnectionStatus, colorAttr))
+    }
+
+    private fun saveConnection() {
+        val draftUrl = currentDraftServerUrl()
+        val draftToken = currentDraftUploadToken()
+        if (!AppSettings.isValidServerUrl(draftUrl)) {
+            layoutServerUrl.error = getString(R.string.settings_error_server_url)
+            tvConnectionStatus.setText(R.string.settings_connection_status_invalid)
+            updateConnectionStatusTextColor(isWarning = true)
+            return
+        }
+
+        val snapshot = AppSettings.saveConnection(this, draftUrl, draftToken)
+        savedServerUrl = snapshot.serverUrl
+        savedUploadToken = snapshot.uploadToken
+
+        isBindingState = true
+        try {
+            if (inputServerUrl.text?.toString() != savedServerUrl) {
+                inputServerUrl.setText(savedServerUrl)
+            }
+            if (inputUploadToken.text?.toString() != savedUploadToken) {
+                inputUploadToken.setText(savedUploadToken)
+            }
+        } finally {
+            isBindingState = false
+        }
+
+        updateConnectionStatusUi()
+        AppToast.show(this, R.string.toast_connection_saved)
+    }
+
+    private fun hasUnsavedOrInvalidDrafts(): Boolean {
+        return hasUnsavedConnectionDraft() ||
+            parseUploadIntervalDraft() == null ||
+            parseDisplayDelayDraft() == null
+    }
+
+    private fun handleNavigateBack() {
+        if (!hasUnsavedOrInvalidDrafts()) {
+            finish()
+            return
+        }
+        if (discardDialog?.isShowing == true) {
+            return
+        }
+        discardDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_discard_changes_title)
+            .setMessage(R.string.settings_discard_changes_message)
+            .setNegativeButton(R.string.action_continue_editing, null)
+            .setPositiveButton(R.string.action_discard_changes) { _, _ ->
+                finish()
+            }
+            .setOnDismissListener {
+                discardDialog = null
+            }
+            .show()
     }
 
     private fun showPackagePicker() {
@@ -292,19 +569,46 @@ class SettingsActivity : AppCompatActivity() {
                 AppPickerActivity.EXTRA_SELECTED_PACKAGES,
                 ArrayList(foregroundPackages)
             )
-        @Suppress("DEPRECATION")
-        startActivityForResult(intent, REQUEST_PICK_FOREGROUND_PACKAGES)
+        packagePickerLauncher.launch(intent)
+    }
+
+    private fun applyForegroundPackages(packages: Collection<String>) {
+        val normalized = packages.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .sorted()
+            .toCollection(LinkedHashSet())
+        val snapshot = AppSettings.saveForegroundFilter(
+            this,
+            currentForegroundFilterMode,
+            normalized
+        )
+        foregroundPackages.clear()
+        foregroundPackages.addAll(snapshot.foregroundFilterPackages)
+        updateForegroundPackagesText()
+        updateForegroundFilterUi()
     }
 
     private fun updateForegroundFilterUi() {
         when (currentForegroundFilterMode) {
             AppSettings.FOREGROUND_FILTER_BLACKLIST -> {
-                tvForegroundFilterHint.setText(R.string.settings_foreground_filter_blacklist_hint)
+                tvForegroundFilterHint.setText(
+                    if (foregroundPackages.isEmpty()) {
+                        R.string.settings_foreground_filter_blacklist_empty_hint
+                    } else {
+                        R.string.settings_foreground_filter_blacklist_hint
+                    }
+                )
                 foregroundPackageControls.visibility = View.VISIBLE
             }
 
             AppSettings.FOREGROUND_FILTER_WHITELIST -> {
-                tvForegroundFilterHint.setText(R.string.settings_foreground_filter_whitelist_hint)
+                tvForegroundFilterHint.setText(
+                    if (foregroundPackages.isEmpty()) {
+                        R.string.settings_foreground_filter_whitelist_empty_hint
+                    } else {
+                        R.string.settings_foreground_filter_whitelist_hint
+                    }
+                )
                 foregroundPackageControls.visibility = View.VISIBLE
             }
 
@@ -322,7 +626,7 @@ class SettingsActivity : AppCompatActivity() {
         currentForegroundFilterMode = mode
         updateForegroundFilterUi()
         updateForegroundFilterSegment(animated)
-        saveSettingsIfValid()
+        AppSettings.saveForegroundFilter(this, currentForegroundFilterMode, foregroundPackages)
     }
 
     private fun updateForegroundFilterSegment(animated: Boolean) {
@@ -339,12 +643,15 @@ class SettingsActivity : AppCompatActivity() {
             foregroundFilterSegmentControl,
             com.google.android.material.R.attr.colorOnPrimaryContainer
         )
+        cancelActiveAnimators()
         listOf(
             btnForegroundFilterNone,
             btnForegroundFilterBlacklist,
             btnForegroundFilterWhitelist
         ).forEachIndexed { index, textView ->
-            val targetColor = if (index == selectedIndex) activeTextColor else inactiveTextColor
+            val isSelectedSegment = index == selectedIndex
+            textView.isSelected = isSelectedSegment
+            val targetColor = if (isSelectedSegment) activeTextColor else inactiveTextColor
             if (animated) {
                 animateTextColor(textView, textView.currentTextColor, targetColor)
             } else {
@@ -381,38 +688,63 @@ class SettingsActivity : AppCompatActivity() {
         if (fromColor == toColor) {
             return
         }
-        ValueAnimator.ofObject(ArgbEvaluator(), fromColor, toColor).apply {
+        val animator = ValueAnimator.ofObject(ArgbEvaluator(), fromColor, toColor).apply {
             duration = FOREGROUND_FILTER_ANIMATION_DURATION_MS
-            addUpdateListener { animator ->
-                textView.setTextColor(animator.animatedValue as Int)
+            addUpdateListener { valueAnimator ->
+                textView.setTextColor(valueAnimator.animatedValue as Int)
             }
-            start()
         }
+        activeAnimators.add(animator)
+        animator.start()
+    }
+
+    private fun cancelActiveAnimators() {
+        activeAnimators.forEach { it.cancel() }
+        activeAnimators.clear()
+        foregroundFilterSegmentIndicator.animate().cancel()
     }
 
     private fun updateForegroundPackagesText() {
-        tvForegroundPackages.text = if (foregroundPackages.isEmpty()) {
-            getString(R.string.settings_foreground_filter_empty)
-        } else {
-            foregroundPackages.joinToString("\n\n") { packageName ->
-                val label = resolvePackageLabel(packageName)
-                if (label.isNullOrBlank()) packageName else "$label\n$packageName"
+        val generation = ++labelLoadGeneration
+        if (foregroundPackages.isEmpty()) {
+            tvForegroundPackages.setText(R.string.settings_foreground_filter_empty)
+            return
+        }
+
+        val snapshotPackages = foregroundPackages.toList()
+        tvForegroundPackages.text = snapshotPackages.joinToString("\n\n")
+
+        val executor = labelExecutor ?: return
+        val appContext = applicationContext
+        runCatching {
+            executor.execute {
+                val formatted = snapshotPackages.joinToString("\n\n") { packageName ->
+                    val label = resolvePackageLabel(appContext, packageName)
+                    if (label.isNullOrBlank()) packageName else "$label\n$packageName"
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || generation != labelLoadGeneration) {
+                        return@runOnUiThread
+                    }
+                    tvForegroundPackages.text = formatted
+                }
             }
         }
     }
 
-    private fun resolvePackageLabel(packageName: String): String? {
+    private fun resolvePackageLabel(context: Context, packageName: String): String? {
         return runCatching {
+            val pm = context.packageManager
             val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getApplicationInfo(
+                pm.getApplicationInfo(
                     packageName,
                     PackageManager.ApplicationInfoFlags.of(0)
                 )
             } else {
                 @Suppress("DEPRECATION")
-                packageManager.getApplicationInfo(packageName, 0)
+                pm.getApplicationInfo(packageName, 0)
             }
-            appInfo.loadLabel(packageManager)?.toString()
+            appInfo.loadLabel(pm)?.toString()
         }.getOrNull()
     }
 
@@ -474,7 +806,18 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val REQUEST_PICK_FOREGROUND_PACKAGES = 1001
         private const val FOREGROUND_FILTER_ANIMATION_DURATION_MS = 180L
+        private const val STATE_DRAFT_SERVER_URL = "state_draft_server_url"
+        private const val STATE_DRAFT_UPLOAD_TOKEN = "state_draft_upload_token"
+        private const val STATE_DRAFT_UPLOAD_INTERVAL = "state_draft_upload_interval"
+        private const val STATE_DRAFT_DISPLAY_DELAY = "state_draft_display_delay"
+        private const val STATE_FOREGROUND_FILTER_MODE = "state_foreground_filter_mode"
+        private const val STATE_FOREGROUND_PACKAGES = "state_foreground_packages"
+
+        private val validFilterModes = setOf(
+            AppSettings.FOREGROUND_FILTER_NONE,
+            AppSettings.FOREGROUND_FILTER_BLACKLIST,
+            AppSettings.FOREGROUND_FILTER_WHITELIST
+        )
     }
 }
