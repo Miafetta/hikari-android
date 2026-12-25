@@ -13,18 +13,28 @@ Thanks for your interest in Hikari.
 Windows (PowerShell 7):
 
 ```powershell
+.\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:assembleDebug
 .\gradlew.bat :app:lintDebug
+.\gradlew.bat :app:lintRelease
 ```
 
 macOS / Linux:
 
 ```bash
+./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
 ./gradlew :app:lintDebug
+./gradlew :app:lintRelease
 ```
 
-The project currently has no unit or instrumented test sources. Report the checks you actually ran and explain any skipped checks.
+When modifying scripts under `tools/`, also run the offline release-tool test suite:
+
+```powershell
+pwsh -NoProfile -File tools/Test-ReleaseTools.ps1
+```
+
+See the [Testing Guide](docs/TESTING.md) for the test suite matrix and physical-device verification checklist. Report the checks you actually ran and explain any skipped checks.
 
 ## Pull Requests
 
@@ -34,5 +44,5 @@ The project currently has no unit or instrumented test sources. Report the check
 
 ## Style
 
-- Follow the existing Kotlin and Android resource style.
+- Follow the existing Kotlin, Android resource, and `.editorconfig` conventions.
 - Prefer small, targeted edits over broad refactors.

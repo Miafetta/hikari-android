@@ -22,10 +22,10 @@ Hikari is an Android device status collector and uploader powered by Shizuku. It
 ## Features
 
 - **Device status collection**: Reads device model, battery, Wi-Fi, cellular network, recent location, and foreground app info through Shizuku.
-- **Upload preview**: Shows the device status fields collected on refresh so you can verify values and privacy/filter rules before syncing.
-- **Manual upload and automatic sync**: Queue a manual upload or start a foreground service for scheduled uploads. A manual job can wait for connectivity or retry after a failure.
-- **Foreground app filtering**: Offers off, blacklist, and whitelist modes to control whether the current foreground app name and package name are reported.
-- **Privacy controls**: Includes a private mode that still sends requests while replacing status fields with `none`, plus Bearer token authentication support.
+- **Upload preview**: Shows the device status fields and privacy/filter effects on the home screen. Automatically refreshes after first-time Shizuku authorization and immediately reflects tightened privacy or foreground filter rules on return from Settings.
+- **Manual upload and automatic sync**: Queue a manual upload (with live status and a **Cancel manual upload** control) or run a foreground service for scheduled uploads.
+- **Foreground app filtering**: Offers off, blacklist, and whitelist modes to control whether the current foreground app name and package name are reported, with explicit empty-list warnings in Settings.
+- **Privacy controls and credential protection**: Private mode skips all 6 sensitive Shizuku shell commands and uploads 7 `none` fields; connection URL and upload token are stored in backup/transfer-excluded preferences with Android Keystore AES-256-GCM encryption.
 - **Dynamic theme and dark mode**: Built with Material 3 and Android 12+ dynamic colors (Material You), following the system light and dark theme automatically.
 
 ## Requirements
@@ -44,10 +44,10 @@ Hikari is an Android device status collector and uploader powered by Shizuku. It
 
 ## Installation
 
-Download a signed release APK from the [latest release](https://github.com/Miafetta/hikari-android/releases/latest) or choose a specific tag on [GitHub Releases](https://github.com/Miafetta/hikari-android/releases). Under the current release convention (since `v2.0.1`; see [Release Process](RELEASES.md)), each tagged release provides two filenames:
+Download a signed release APK from the [latest release](https://github.com/Miafetta/hikari-android/releases/latest) or choose a specific tag on [GitHub Releases](https://github.com/Miafetta/hikari-android/releases) (see [Release Process](RELEASES.md)):
 
-- `hikari-android-v<version>.apk`: Versioned signed APK for tracking a specific build.
-- `app-release.apk`: Fixed-filename APK identical to the versioned build in that same release (it does not automatically point to future releases).
+- `v2.0.1` and `v2.0.2` attach two byte-identical signed APK filenames: `hikari-android-v<version>.apk` and `app-release.apk`.
+- Starting from the next formal release, tagged releases will also attach a byte-identical fixed alias `Hikari.apk` for long-term downloads.
 
 Each `v1.x` release and `v2.0` provided one versioned APK. Their release notes omitted SHA-256 digests, though the GitHub assets API can still provide them. The separate historical `app-release` rolling tag has not been updated since `v2.0`. Check the download against the SHA-256 in the release notes when available.
 
@@ -57,27 +57,28 @@ In-place updates require the same application ID, compatible signatures, and an 
 
 1. Install and start Shizuku on your device.
 2. Open Hikari, open Settings from the top-right button, and grant Shizuku authorization.
-3. If you handle sensitive data, stop automatic sync before editing settings. Enter the full server API URL and an upload token (Bearer token) if required by your server.
-4. Configure the upload interval, display delay label, private mode, and foreground app filter. Valid settings save automatically. Check for input errors. An invalid URL, interval, or display delay prevents the entire group of settings from being saved, including your privacy choices.
-5. Return to the main screen and tap **Refresh current data** (刷新当前数据) to check the current sample and filters. Returning alone does not refresh the preview. You may also need to refresh after first granting access. Uploads collect fresh data.
-6. Tap **Upload now** to queue a job, or start automatic sync. A manual job may wait for a connection or retry later. Each attempt uses the settings saved at that time.
+3. Under **Connection & authentication**, enter the full server API URL (`http://` or `https://`; HTTPS is recommended and cleartext `http://` shows a warning) and an upload token (Bearer token) if required, then tap **Save connection** (保存连接配置) to persist both atomically. Typing a new URL never pairs it prematurely with an old token, and leaving Settings with unsaved drafts or invalid numeric inputs prompts before discarding.
+4. Under **Upload policy**, configure the upload interval (`1`–`10080` minutes) and display delay (`0`–`10080` minutes; a local-only label beside the home preview timestamp that never delays uploads and is never sent to the server). Each numeric field validates and saves independently while preserving the previous valid value on error.
+5. Toggling **Private mode** or changing the **Foreground app filter** (Off / Blacklist / Whitelist and selected apps) persists immediately and independently, regardless of any draft URL or numeric validation error. An empty blacklist or whitelist hides nothing and displays an explicit warning in Settings.
+6. Return to the main screen: first-time Shizuku authorization triggers an automatic preview refresh, and tightening privacy or foreground filter rules updates the preview immediately (clearing sensitive fields when private mode is enabled or Shizuku is unavailable). Tap **Refresh current data** (刷新当前数据) at any time to re-collect manually.
+7. Tap **Upload now** to enqueue a manual upload (live status and **Cancel manual upload** appear in the sync card), or start automatic sync.
 
 See the [Usage Guide](USAGE.md) for detailed UI behavior, upload JSON field rules, HTTP endpoint requirements, and background keep-alive details.
 
 ## Privacy
 
 - **Shizuku scope**: Hikari uses Shizuku to read device status and, when automatic sync starts, to attempt relaxing some background execution restrictions. Because Shizuku provides elevated access, only grant permission if you understand its purpose.
-- **Data read and uploaded**: The client reads device model, battery, cellular network, filtered Wi-Fi and recent location text, and the foreground app package/label parsed locally from window info, uploading up to 7 status fields (in normal mode, omitted when the foreground app package or label cannot be resolved). Data is uploaded without client-side scrubbing, so location and Wi-Fi output may reveal precise coordinates and network details; cleaning and coarsening are handled by the server. The app picker reads installed apps locally and does not upload the full installed app list.
-- **Preview vs. actual upload**: The home screen preview reflects device state at refresh time, summarizes battery output, and truncates long values; manual and automatic uploads re-collect fresh state and send un-summarized, un-truncated values. Dynamic state such as the foreground app may change between preview and upload, though both paths apply the same privacy and filter rules.
-- **Privacy and filter controls**: When private mode is enabled, Hikari still sends upload requests, replacing all 7 status fields with the string `none`. Foreground app blacklist and whitelist only affect the foreground app package and name, leaving other fields untouched; an empty list hides nothing in either mode. The display delay (minutes) setting only appends a local label beside the preview refresh timestamp—it does not delay uploads and is not sent to the server.
-- **Background sync and system adjustments**: Automatic sync runs in a foreground service and uses Shizuku to try to relax background restrictions. Stopping sync from the main screen or notification does not cancel queued manual uploads or undo system adjustments.
-- **Destination and local storage**: There is no default server. The first POST uses your full URL without appending a path. Redirects can involve other hosts, so enter a trusted final HTTPS URL directly. Plain HTTP may expose status data and the Bearer token in transit. App-private shared preferences store the URL and token without additional encryption. The app does not explicitly exclude these settings from system backup or device transfer.
+- **Data read and uploaded**: In normal mode, the client reads device model, battery, cellular network, filtered Wi-Fi and recent location text, and the foreground app package/label parsed locally from window info, uploading up to 7 status fields (omitted when the foreground app package or label cannot be resolved; the preview distinguishes omitted fields from `none`). Data is uploaded without client-side scrubbing, so location and Wi-Fi output may reveal precise coordinates and network details; cleaning and coarsening are handled by the server. The app picker reads installed apps locally and does not upload the full installed app list.
+- **Private mode and filter controls**: When private mode is enabled, Hikari skips all 6 sensitive Shizuku shell commands while still sending upload requests with all 7 status fields set to `none`. Foreground app blacklist and whitelist only affect the foreground app package and name, leaving other fields untouched; an empty list hides nothing in either mode and displays an explicit warning in Settings. The display delay (minutes) setting only appends a local label beside the preview refresh timestamp—it does not delay uploads and is not sent to the server.
+- **Preview vs. actual upload**: The home screen preview summarizes battery output and truncates values at 360 characters; manual and automatic uploads collect fresh state and send un-summarized, un-truncated values. Uploads re-read the latest settings snapshot right before sending so mid-flight privacy tightening takes effect immediately, and abort stale jobs if connection settings changed since collection or enqueue.
+- **Background sync, manual jobs, and transport security**: Automatic sync runs in a foreground service using a bounded `PARTIAL_WAKE_LOCK` only during keep-alive setup and active uploads. Stopping sync cancels any in-flight automatic upload immediately, but does not cancel queued manual uploads or undo system adjustments; cancelling manual upload does not stop automatic sync and cannot recall requests already sent. Manual uploads use bounded exponential-backoff retries (up to 3 total attempts) only for transient network/408/429/5xx errors; auth/4xx/TLS errors and HTTP redirects fail immediately without retry. Automatic HTTP redirect following (`301`/`302`/`307`/`308`) is disabled to prevent cross-host payload forwarding and HTTPS-to-HTTP downgrade.
+- **Destination and local credential storage**: There is no default server. Requests `POST` directly to your configured URL without appending a path. Server URL and upload token are stored in dedicated `hikari_connection` preferences excluded from Android Auto Backup and device-to-device transfer (`data_extraction_rules.xml`, `backup_rules.xml`), while non-sensitive preferences stay in `hikari_settings`. The upload token is encrypted with Android Keystore AES-256-GCM when available; if a previously configured token cannot be decrypted, uploads fail closed rather than downgrading to anonymous requests. Trusted-LAN `http://` remains supported with a cleartext warning in Settings; HTTPS is recommended.
 
 See the [Usage Guide](USAGE.md) and [Architecture](ARCHITECTURE.md) for exact shell commands, JSON field rules, and background keep-alive implementation details. Only upload device status to a server you control and trust.
 
 ## Building
 
-Building requires **JDK 17** (required by the Gradle daemon; Java compilation targets Java 11 bytecode) along with **Android SDK Platform 36.1** (`compileSdk` 36.1, `targetSdk` 36, `minSdk` 31) and matching Build Tools. Before your first build, set `sdk.dir` in an untracked `local.properties` file at the repository root.
+Building requires **JDK 17** (required by the Gradle daemon; Java compilation targets Java 11 bytecode) along with **Android SDK Platform 36.1** (`compileSdk` 36.1, `targetSdk` 36, `minSdk` 31) and matching Build Tools. The Gradle Wrapper pins the verified official SHA-256 checksum for `gradle-9.4.1-all.zip` in `gradle/wrapper/gradle-wrapper.properties`. Before your first build, set `sdk.dir` in an untracked `local.properties` file at the repository root.
 
 Windows (PowerShell 7):
 
@@ -95,31 +96,37 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Release
 
 ## Testing
 
-There are currently no unit or instrumented test sources (`app/src/test` and `app/src/androidTest`). Use Android Lint to check code and resources locally.
+The repository includes JUnit 4 and Robolectric (SDK 34) JVM unit tests under `app/src/test/` covering upload JSON contracts, status collection/timeouts/cancellation, settings persistence and privacy controls, anti-stale preview lifecycle, HTTP classification and redirect blocking, sync service keep-alive, app picker behavior, and Keystore token migration/fail-closed protection, plus offline simulation tests for the local release scripts (`tools/Test-ReleaseTools.ps1`).
 
 Windows (PowerShell 7):
 
 ```powershell
+.\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:lintDebug
 .\gradlew.bat :app:lintRelease
+pwsh -NoProfile -File tools/Test-ReleaseTools.ps1
 ```
 
 macOS / Linux:
 
 ```bash
+./gradlew :app:testDebugUnitTest
 ./gradlew :app:lintDebug
 ./gradlew :app:lintRelease
+pwsh -NoProfile -File tools/Test-ReleaseTools.ps1
 ```
 
-Changes affecting status collection, foreground sync, or permission handling require manual verification on an Android 12+ device with Shizuku running and authorized.
+See the [Testing Guide](TESTING.md) for the full test matrix and the runtime scenarios that still require manual verification on an Android 12+ device with Shizuku running.
 
 ## Project Structure
 
 | Path | Description |
 | --- | --- |
-| `app/src/main/` | Android application source code, manifest, layouts, icons, and resources |
-| `docs/` | English README and guides covering design system, usage, building, architecture, and releases |
-| `gradle/` | Gradle wrapper, daemon JVM toolchain config, and dependency version catalog |
+| `app/src/main/` | Android application source code, manifest, layouts, backup exclusion rules, icons, and resources |
+| `app/src/test/` | JVM and Robolectric unit tests and Robolectric configuration |
+| `tools/` | Local PowerShell 7 scripts for release verification, staged publishing, and offline simulation tests |
+| `docs/` | English README and guides covering design system, usage, building, testing, architecture, and releases |
+| `gradle/` | Gradle wrapper (with SHA-256 pinning), daemon JVM toolchain config, and dependency version catalog |
 | `.github/` | Issue and pull request templates |
 
 ## Documentation
@@ -127,8 +134,9 @@ Changes affecting status collection, foreground sync, or permission handling req
 - [Design System](DESIGN_SYSTEM.md) (Chinese): UI specifications, visual language, and design tokens.
 - [Usage Guide](USAGE.md): Detailed configuration steps, upload JSON field rules, endpoint requirements, and background keep-alive commands.
 - [Building Guide](BUILDING.md): Toolchain versions, Gradle commands, and signed release build setup.
+- [Testing Guide](TESTING.md): Automated test suites, lint checks, offline release-tool tests, and physical-device verification scope.
 - [Architecture](ARCHITECTURE.md): Component overview, sync lifecycle, and source layout.
-- [Release Process](RELEASES.md): Artifact naming conventions, verification steps, and release checklist.
+- [Release Process](RELEASES.md): Artifact naming conventions, local verification scripts, and staged release workflow.
 - [Changelog](../CHANGELOG.md): Release history and change summaries.
 
 ## Related Projects
@@ -144,7 +152,6 @@ flowchart TD
 | [Hikari](https://github.com/Miafetta/hikari-android) | Android device status collector and uploader (this repository) |
 | [Hikari API](https://github.com/Miafetta/hikari-api) | Lightweight self-hosted backend that ingests raw status payloads and serves cleaned JSON |
 | [Miafetta Blog](https://github.com/Miafetta/miafetta.github.io) | Personal blog frontend that displays the processed status data |
-| [Tsuki](https://github.com/Miafetta/tsuki-android) | Another standalone Android app by the author providing Arknights and Arknights: Endfield home-screen widgets for Xiaomi HyperOS |
 
 ## Contributing
 
