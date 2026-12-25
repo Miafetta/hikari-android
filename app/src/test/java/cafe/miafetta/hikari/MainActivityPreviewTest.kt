@@ -30,10 +30,7 @@ class MainActivityPreviewTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .commit()
+        AppSettings.resetForTesting(context)
         installApp(DEMO_PACKAGE, DEMO_APP_LABEL)
     }
 

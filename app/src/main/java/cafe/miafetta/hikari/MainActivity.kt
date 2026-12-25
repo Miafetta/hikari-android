@@ -124,6 +124,10 @@ class MainActivity : AppCompatActivity() {
                         AppToast.show(this, R.string.toast_server_url_required)
                         return@setOnClickListener
                     }
+                    if (settings.tokenStatus == TokenStatus.UNREADABLE) {
+                        AppToast.show(this, R.string.toast_upload_token_unreadable)
+                        return@setOnClickListener
+                    }
                     enqueueImmediateUpload(settings)
                     AppToast.show(this, R.string.toast_upload_once_enqueued)
                 }
@@ -713,6 +717,10 @@ class MainActivity : AppCompatActivity() {
             AppToast.show(this, R.string.toast_server_url_required)
             return
         }
+        if (settings.tokenStatus == TokenStatus.UNREADABLE) {
+            AppToast.show(this, R.string.toast_upload_token_unreadable)
+            return
+        }
         if (!ensureNotificationPermission()) {
             return
         }
@@ -723,6 +731,10 @@ class MainActivity : AppCompatActivity() {
         val settings = AppSettings.snapshot(this)
         if (!hasValidConfiguredServerUrl(settings)) {
             AppToast.show(this, R.string.toast_server_url_required)
+            return
+        }
+        if (settings.tokenStatus == TokenStatus.UNREADABLE) {
+            AppToast.show(this, R.string.toast_upload_token_unreadable)
             return
         }
         runCatching {

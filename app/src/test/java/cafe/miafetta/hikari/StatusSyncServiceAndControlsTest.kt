@@ -46,10 +46,7 @@ class StatusSyncServiceAndControlsTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .commit()
+        AppSettings.resetForTesting(context)
 
         val config = Configuration.Builder()
             .setExecutor(SynchronousExecutor())

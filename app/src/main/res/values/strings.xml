@@ -52,10 +52,13 @@
     <string name="settings_upload_token">上传密钥</string>
     <string name="settings_connection_status_empty">当前未配置服务器地址，不会执行上传</string>
     <string name="settings_connection_status_saved_https">已保存连接配置（HTTPS）</string>
+    <string name="settings_connection_status_saved_https_fallback">已保存连接配置（HTTPS；当前设备 Keystore 不可用，密钥仅保存在不参与备份的应用私有存储中）</string>
     <string name="settings_connection_status_saved_http">已保存连接配置（警告：当前为明文 HTTP，上传数据与密钥未加密）</string>
+    <string name="settings_connection_status_saved_http_fallback">已保存连接配置（警告：当前为明文 HTTP 且 Keystore 不可用，密钥仅保存在不参与备份的应用私有存储中）</string>
     <string name="settings_connection_status_unsaved">连接配置有未保存的更改，点击“保存连接配置”后生效</string>
     <string name="settings_connection_status_unsaved_http">连接配置有未保存的更改（警告：当前为明文 HTTP，上传数据与密钥未加密），点击“保存连接配置”后生效</string>
     <string name="settings_connection_status_invalid">服务器地址无效，当前仍使用已保存的连接配置</string>
+    <string name="settings_connection_status_token_unreadable">已保存的上传密钥不可读，上传已暂停以防止匿名发送；请重新保存连接配置</string>
     <string name="settings_upload_interval">上传间隔（分钟）</string>
     <string name="settings_display_delay">展示延迟（分钟）</string>
     <string name="settings_display_delay_helper">仅在首页预览刷新时间旁追加延迟标注，不会推迟实际上传，也不会发送到服务器</string>
@@ -82,6 +85,7 @@
     <string name="settings_app_picker_uninstalled_label">%1$s（已卸载）</string>
     <string name="settings_app_icon">应用图标</string>
     <string name="settings_error_server_url">留空或输入有效的 http/https 地址</string>
+    <string name="settings_error_upload_token_unreadable">已保存的上传密钥不可读，请重新输入并保存，或留空保存以清除</string>
     <string name="settings_error_upload_interval">请输入 1 到 10080 之间的分钟数</string>
     <string name="settings_error_display_delay">请输入 0 到 10080 之间的分钟数</string>
     <string name="settings_discard_changes_title">放弃未保存的更改？</string>
@@ -93,6 +97,7 @@
     <string name="toast_upload_once_enqueued">已加入上传队列</string>
     <string name="toast_upload_cancelled">已取消待执行的手动上传，已发送的数据无法撤回</string>
     <string name="toast_server_url_required">请先在设置中配置有效的服务器 API 地址</string>
+    <string name="toast_upload_token_unreadable">已保存的上传密钥不可读，请先在设置中重新保存</string>
     <string name="manual_upload_status_enqueued">手动上传已排队，等待网络可用</string>
     <string name="manual_upload_status_running">正在执行手动上传…</string>
     <string name="manual_upload_status_retrying">手动上传准备重试（第 %1$d/%2$d 次）</string>

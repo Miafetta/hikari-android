@@ -5,6 +5,13 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+enum class TokenStatus {
+    EMPTY,
+    READY,
+    LEGACY_PLAINTEXT,
+    UNREADABLE
+}
+
 data class SettingsSnapshot(
     val serverUrl: String,
     val uploadToken: String,
@@ -15,7 +22,8 @@ data class SettingsSnapshot(
     val foregroundFilterPackages: Set<String>,
     val configVersion: Long,
     val connectionVersion: Long,
-    val privacyVersion: Long
+    val privacyVersion: Long,
+    val tokenStatus: TokenStatus = TokenStatus.EMPTY
 )
 
 object AppSettings {
@@ -33,6 +41,8 @@ object AppSettings {
     const val FOREGROUND_FILTER_WHITELIST = "whitelist"
 
     private const val PREFS_NAME = "hikari_settings"
+    internal const val CONNECTION_PREFS_NAME = "hikari_connection"
+
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_UPLOAD_TOKEN = "upload_token"
     private const val KEY_UPLOAD_INTERVAL = "upload_interval_minutes"
@@ -45,6 +55,16 @@ object AppSettings {
     private const val KEY_PRIVACY_VERSION = "privacy_version"
     private const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
 
+    internal const val KEY_TOKEN_CONFIGURED = "token_configured"
+    internal const val KEY_TOKEN_STORAGE_MODE = "token_storage_mode"
+    internal const val KEY_UPLOAD_TOKEN_ENC = "upload_token_enc"
+    internal const val KEY_UPLOAD_TOKEN_PLAIN = "upload_token_plain"
+    internal const val KEY_LEGACY_MIGRATED = "legacy_migrated"
+
+    internal const val TOKEN_MODE_EMPTY = "empty"
+    internal const val TOKEN_MODE_KEYSTORE_V1 = "keystore_v1"
+    internal const val TOKEN_MODE_PLAINTEXT_FALLBACK = "plaintext_fallback"
+
     private val lock = Any()
     private val validUrlSchemes = setOf("http", "https")
     private val foregroundFilterModes = setOf(
@@ -53,9 +73,15 @@ object AppSettings {
         FOREGROUND_FILTER_WHITELIST
     )
 
+    @Volatile
+    internal var tokenCipher: TokenCipher = AndroidKeystoreTokenCipher()
+
     fun snapshot(context: Context): SettingsSnapshot {
         return synchronized(lock) {
-            readSnapshotLocked(prefs(context))
+            val settingsPrefs = prefs(context)
+            val connPrefs = connectionPrefs(context)
+            migrateLegacyConnectionIfNeededLocked(settingsPrefs, connPrefs)
+            readSnapshotLocked(settingsPrefs, connPrefs)
         }
     }
 
@@ -94,15 +120,18 @@ object AppSettings {
         uploadToken: String
     ): SettingsSnapshot {
         return synchronized(lock) {
-            val prefs = prefs(context)
-            val current = readSnapshotLocked(prefs)
-            prefs.edit(commit = true) {
-                putString(KEY_SERVER_URL, serverUrl.trim())
-                putString(KEY_UPLOAD_TOKEN, uploadToken.trim())
+            val settingsPrefs = prefs(context)
+            val connPrefs = connectionPrefs(context)
+            migrateLegacyConnectionIfNeededLocked(settingsPrefs, connPrefs)
+            val current = readSnapshotLocked(settingsPrefs, connPrefs)
+            writeConnectionLocked(connPrefs, serverUrl, uploadToken)
+            settingsPrefs.edit(commit = true) {
+                remove(KEY_SERVER_URL)
+                remove(KEY_UPLOAD_TOKEN)
                 putLong(KEY_CONNECTION_VERSION, current.connectionVersion + 1L)
                 putLong(KEY_CONFIG_VERSION, current.configVersion + 1L)
             }
-            readSnapshotLocked(prefs)
+            readSnapshotLocked(settingsPrefs, connPrefs)
         }
     }
 
@@ -111,17 +140,19 @@ object AppSettings {
         uploadIntervalMinutes: Long
     ): SettingsSnapshot {
         return synchronized(lock) {
-            val prefs = prefs(context)
-            val current = readSnapshotLocked(prefs)
+            val settingsPrefs = prefs(context)
+            val connPrefs = connectionPrefs(context)
+            migrateLegacyConnectionIfNeededLocked(settingsPrefs, connPrefs)
+            val current = readSnapshotLocked(settingsPrefs, connPrefs)
             val normalizedInterval = uploadIntervalMinutes.coerceIn(
                 MIN_UPLOAD_INTERVAL_MINUTES,
                 MAX_UPLOAD_INTERVAL_MINUTES
             )
-            prefs.edit(commit = true) {
+            settingsPrefs.edit(commit = true) {
                 putLong(KEY_UPLOAD_INTERVAL, normalizedInterval)
                 putLong(KEY_CONFIG_VERSION, current.configVersion + 1L)
             }
-            readSnapshotLocked(prefs)
+            readSnapshotLocked(settingsPrefs, connPrefs)
         }
     }
 
@@ -130,17 +161,19 @@ object AppSettings {
         displayDelayMinutes: Long
     ): SettingsSnapshot {
         return synchronized(lock) {
-            val prefs = prefs(context)
-            val current = readSnapshotLocked(prefs)
+            val settingsPrefs = prefs(context)
+            val connPrefs = connectionPrefs(context)
+            migrateLegacyConnectionIfNeededLocked(settingsPrefs, connPrefs)
+            val current = readSnapshotLocked(settingsPrefs, connPrefs)
             val normalizedDelay = displayDelayMinutes.coerceIn(
                 MIN_DISPLAY_DELAY_MINUTES,
                 MAX_DISPLAY_DELAY_MINUTES
             )
-            prefs.edit(commit = true) {
+            settingsPrefs.edit(commit = true) {
                 putLong(KEY_DISPLAY_DELAY, normalizedDelay)
                 putLong(KEY_CONFIG_VERSION, current.configVersion + 1L)
             }
-            readSnapshotLocked(prefs)
+            readSnapshotLocked(settingsPrefs, connPrefs)
         }
     }
 
@@ -149,14 +182,16 @@ object AppSettings {
         privateMode: Boolean
     ): SettingsSnapshot {
         return synchronized(lock) {
-            val prefs = prefs(context)
-            val current = readSnapshotLocked(prefs)
-            prefs.edit(commit = true) {
+            val settingsPrefs = prefs(context)
+            val connPrefs = connectionPrefs(context)
+            migrateLegacyConnectionIfNeededLocked(settingsPrefs, connPrefs)
+            val current = readSnapshotLocked(settingsPrefs, connPrefs)
+            settingsPrefs.edit(commit = true) {
                 putBoolean(KEY_PRIVATE_MODE, privateMode)
                 putLong(KEY_PRIVACY_VERSION, current.privacyVersion + 1L)
                 putLong(KEY_CONFIG_VERSION, current.configVersion + 1L)
             }
-            readSnapshotLocked(prefs)
+            readSnapshotLocked(settingsPrefs, connPrefs)
         }
     }
 
@@ -166,17 +201,19 @@ object AppSettings {
         packages: Set<String>
     ): SettingsSnapshot {
         return synchronized(lock) {
-            val prefs = prefs(context)
-            val current = readSnapshotLocked(prefs)
+            val settingsPrefs = prefs(context)
+            val connPrefs = connectionPrefs(context)
+            migrateLegacyConnectionIfNeededLocked(settingsPrefs, connPrefs)
+            val current = readSnapshotLocked(settingsPrefs, connPrefs)
             val normalizedMode = normalizeForegroundFilterMode(mode)
             val normalizedPackages = normalizePackages(packages)
-            prefs.edit(commit = true) {
+            settingsPrefs.edit(commit = true) {
                 putString(KEY_FOREGROUND_FILTER_MODE, normalizedMode)
                 putStringSet(KEY_FOREGROUND_FILTER_PACKAGES, normalizedPackages)
                 putLong(KEY_PRIVACY_VERSION, current.privacyVersion + 1L)
                 putLong(KEY_CONFIG_VERSION, current.configVersion + 1L)
             }
-            readSnapshotLocked(prefs)
+            readSnapshotLocked(settingsPrefs, connPrefs)
         }
     }
 
@@ -191,8 +228,10 @@ object AppSettings {
         foregroundFilterPackages: Set<String>
     ) {
         synchronized(lock) {
-            val prefs = prefs(context)
-            val current = readSnapshotLocked(prefs)
+            val settingsPrefs = prefs(context)
+            val connPrefs = connectionPrefs(context)
+            migrateLegacyConnectionIfNeededLocked(settingsPrefs, connPrefs)
+            val current = readSnapshotLocked(settingsPrefs, connPrefs)
             val normalizedUrl = serverUrl.trim()
             val normalizedToken = uploadToken.trim()
             val normalizedInterval = uploadIntervalMinutes.coerceIn(
@@ -206,14 +245,16 @@ object AppSettings {
             val normalizedMode = normalizeForegroundFilterMode(foregroundFilterMode)
             val normalizedPackages = normalizePackages(foregroundFilterPackages)
             val connectionChanged = normalizedUrl != current.serverUrl ||
-                normalizedToken != current.uploadToken
+                normalizedToken != current.uploadToken ||
+                current.tokenStatus == TokenStatus.UNREADABLE
             val privacyChanged = privateMode != current.privateMode ||
                 normalizedMode != current.foregroundFilterMode ||
                 normalizedPackages != current.foregroundFilterPackages
 
-            prefs.edit(commit = true) {
-                putString(KEY_SERVER_URL, normalizedUrl)
-                putString(KEY_UPLOAD_TOKEN, normalizedToken)
+            writeConnectionLocked(connPrefs, normalizedUrl, normalizedToken)
+            settingsPrefs.edit(commit = true) {
+                remove(KEY_SERVER_URL)
+                remove(KEY_UPLOAD_TOKEN)
                 putLong(KEY_UPLOAD_INTERVAL, normalizedInterval)
                 putLong(KEY_DISPLAY_DELAY, normalizedDelay)
                 putBoolean(KEY_PRIVATE_MODE, privateMode)
@@ -250,32 +291,170 @@ object AppSettings {
         return trimmed.toHttpUrlOrNull()?.scheme == "http"
     }
 
-    private fun readSnapshotLocked(prefs: SharedPreferences): SettingsSnapshot {
-        val serverUrl = prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL)
+    internal fun resetForTesting(context: Context? = null) {
+        synchronized(lock) {
+            tokenCipher = AndroidKeystoreTokenCipher()
+            if (context != null) {
+                prefs(context).edit().clear().commit()
+                connectionPrefs(context).edit().clear().commit()
+            }
+        }
+    }
+
+    private fun migrateLegacyConnectionIfNeededLocked(
+        settingsPrefs: SharedPreferences,
+        connPrefs: SharedPreferences
+    ) {
+        val hasLegacyUrl = settingsPrefs.contains(KEY_SERVER_URL)
+        val hasLegacyToken = settingsPrefs.contains(KEY_UPLOAD_TOKEN)
+        if (!hasLegacyUrl && !hasLegacyToken) {
+            return
+        }
+
+        if (connPrefs.getBoolean(KEY_LEGACY_MIGRATED, false)) {
+            settingsPrefs.edit()
+                .remove(KEY_SERVER_URL)
+                .remove(KEY_UPLOAD_TOKEN)
+                .commit()
+            return
+        }
+
+        val legacyUrl = settingsPrefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL)
+            ?.trim()
+            .orEmpty()
+        val legacyToken = settingsPrefs.getString(KEY_UPLOAD_TOKEN, DEFAULT_UPLOAD_TOKEN)
+            ?.trim()
+            .orEmpty()
+
+        val committed = writeConnectionLocked(connPrefs, legacyUrl, legacyToken)
+        if (committed) {
+            settingsPrefs.edit()
+                .remove(KEY_SERVER_URL)
+                .remove(KEY_UPLOAD_TOKEN)
+                .commit()
+        }
+    }
+
+    private fun writeConnectionLocked(
+        connPrefs: SharedPreferences,
+        serverUrl: String,
+        uploadToken: String
+    ): Boolean {
+        val normalizedUrl = serverUrl.trim()
+        val normalizedToken = uploadToken.trim()
+        val editor = connPrefs.edit()
+        editor.putString(KEY_SERVER_URL, normalizedUrl)
+        editor.putBoolean(KEY_LEGACY_MIGRATED, true)
+
+        if (normalizedToken.isEmpty()) {
+            editor.putBoolean(KEY_TOKEN_CONFIGURED, false)
+            editor.putString(KEY_TOKEN_STORAGE_MODE, TOKEN_MODE_EMPTY)
+            editor.remove(KEY_UPLOAD_TOKEN_ENC)
+            editor.remove(KEY_UPLOAD_TOKEN_PLAIN)
+        } else {
+            val encrypted = encryptAndVerifyLocked(normalizedToken)
+            if (encrypted != null) {
+                editor.putBoolean(KEY_TOKEN_CONFIGURED, true)
+                editor.putString(KEY_TOKEN_STORAGE_MODE, TOKEN_MODE_KEYSTORE_V1)
+                editor.putString(KEY_UPLOAD_TOKEN_ENC, encrypted)
+                editor.remove(KEY_UPLOAD_TOKEN_PLAIN)
+            } else {
+                editor.putBoolean(KEY_TOKEN_CONFIGURED, true)
+                editor.putString(KEY_TOKEN_STORAGE_MODE, TOKEN_MODE_PLAINTEXT_FALLBACK)
+                editor.putString(KEY_UPLOAD_TOKEN_PLAIN, normalizedToken)
+                editor.remove(KEY_UPLOAD_TOKEN_ENC)
+            }
+        }
+        return editor.commit()
+    }
+
+    private fun encryptAndVerifyLocked(plaintext: String): String? {
+        return runCatching {
+            val encrypted = tokenCipher.encrypt(plaintext)
+            val verified = tokenCipher.decrypt(encrypted)
+            encrypted.takeIf { verified == plaintext }
+        }.getOrNull()
+    }
+
+    private fun readTokenLocked(connPrefs: SharedPreferences): Pair<String, TokenStatus> {
+        val configured = connPrefs.getBoolean(KEY_TOKEN_CONFIGURED, false)
+        val mode = connPrefs.getString(KEY_TOKEN_STORAGE_MODE, TOKEN_MODE_EMPTY)
+            ?: TOKEN_MODE_EMPTY
+
+        if (!configured) {
+            return DEFAULT_UPLOAD_TOKEN to TokenStatus.EMPTY
+        }
+        if (mode == TOKEN_MODE_EMPTY) {
+            return DEFAULT_UPLOAD_TOKEN to TokenStatus.UNREADABLE
+        }
+
+        return when (mode) {
+            TOKEN_MODE_KEYSTORE_V1 -> {
+                val encrypted = connPrefs.getString(KEY_UPLOAD_TOKEN_ENC, null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return DEFAULT_UPLOAD_TOKEN to TokenStatus.UNREADABLE
+                val decrypted = runCatching { tokenCipher.decrypt(encrypted) }
+                    .getOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                if (decrypted != null) {
+                    decrypted to TokenStatus.READY
+                } else {
+                    DEFAULT_UPLOAD_TOKEN to TokenStatus.UNREADABLE
+                }
+            }
+
+            TOKEN_MODE_PLAINTEXT_FALLBACK -> {
+                val plain = connPrefs.getString(KEY_UPLOAD_TOKEN_PLAIN, null)
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return DEFAULT_UPLOAD_TOKEN to TokenStatus.UNREADABLE
+                val upgraded = encryptAndVerifyLocked(plain)
+                if (upgraded != null) {
+                    val committed = connPrefs.edit()
+                        .putBoolean(KEY_TOKEN_CONFIGURED, true)
+                        .putString(KEY_TOKEN_STORAGE_MODE, TOKEN_MODE_KEYSTORE_V1)
+                        .putString(KEY_UPLOAD_TOKEN_ENC, upgraded)
+                        .remove(KEY_UPLOAD_TOKEN_PLAIN)
+                        .commit()
+                    if (committed) {
+                        return plain to TokenStatus.READY
+                    }
+                }
+                plain to TokenStatus.LEGACY_PLAINTEXT
+            }
+
+            else -> DEFAULT_UPLOAD_TOKEN to TokenStatus.UNREADABLE
+        }
+    }
+
+    private fun readSnapshotLocked(
+        settingsPrefs: SharedPreferences,
+        connPrefs: SharedPreferences
+    ): SettingsSnapshot {
+        val serverUrl = connPrefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_SERVER_URL
-        val uploadToken = prefs.getString(KEY_UPLOAD_TOKEN, DEFAULT_UPLOAD_TOKEN)
-            ?.trim()
-            .orEmpty()
-        val uploadIntervalMinutes = prefs.getLong(
+        val (uploadToken, tokenStatus) = readTokenLocked(connPrefs)
+        val uploadIntervalMinutes = settingsPrefs.getLong(
             KEY_UPLOAD_INTERVAL,
             DEFAULT_UPLOAD_INTERVAL_MINUTES
         ).coerceAtLeast(MIN_UPLOAD_INTERVAL_MINUTES)
-        val displayDelayMinutes = prefs.getLong(
+        val displayDelayMinutes = settingsPrefs.getLong(
             KEY_DISPLAY_DELAY,
             DEFAULT_DISPLAY_DELAY_MINUTES
         ).coerceAtLeast(MIN_DISPLAY_DELAY_MINUTES)
-        val privateMode = prefs.getBoolean(KEY_PRIVATE_MODE, false)
+        val privateMode = settingsPrefs.getBoolean(KEY_PRIVATE_MODE, false)
         val foregroundFilterMode = normalizeForegroundFilterMode(
-            prefs.getString(KEY_FOREGROUND_FILTER_MODE, FOREGROUND_FILTER_NONE)
+            settingsPrefs.getString(KEY_FOREGROUND_FILTER_MODE, FOREGROUND_FILTER_NONE)
         )
         val foregroundFilterPackages = normalizePackages(
-            prefs.getStringSet(KEY_FOREGROUND_FILTER_PACKAGES, emptySet()).orEmpty()
+            settingsPrefs.getStringSet(KEY_FOREGROUND_FILTER_PACKAGES, emptySet()).orEmpty()
         )
-        val configVersion = prefs.getLong(KEY_CONFIG_VERSION, 0L).coerceAtLeast(0L)
-        val connectionVersion = prefs.getLong(KEY_CONNECTION_VERSION, 0L).coerceAtLeast(0L)
-        val privacyVersion = prefs.getLong(KEY_PRIVACY_VERSION, 0L).coerceAtLeast(0L)
+        val configVersion = settingsPrefs.getLong(KEY_CONFIG_VERSION, 0L).coerceAtLeast(0L)
+        val connectionVersion = settingsPrefs.getLong(KEY_CONNECTION_VERSION, 0L).coerceAtLeast(0L)
+        val privacyVersion = settingsPrefs.getLong(KEY_PRIVACY_VERSION, 0L).coerceAtLeast(0L)
 
         return SettingsSnapshot(
             serverUrl = serverUrl,
@@ -287,7 +466,8 @@ object AppSettings {
             foregroundFilterPackages = foregroundFilterPackages,
             configVersion = configVersion,
             connectionVersion = connectionVersion,
-            privacyVersion = privacyVersion
+            privacyVersion = privacyVersion,
+            tokenStatus = tokenStatus
         )
     }
 
@@ -306,4 +486,8 @@ object AppSettings {
     private fun prefs(context: Context): SharedPreferences =
         (context.applicationContext ?: context)
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun connectionPrefs(context: Context): SharedPreferences =
+        (context.applicationContext ?: context)
+            .getSharedPreferences(CONNECTION_PREFS_NAME, Context.MODE_PRIVATE)
 }

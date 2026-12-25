@@ -105,6 +105,9 @@ object StatusUploader {
                 category = UploadFailureCategory.INVALID_CONFIG
             )
         }
+        if (startSettings.tokenStatus == TokenStatus.UNREADABLE) {
+            return unreadableTokenResult()
+        }
 
         return try {
             val rawSnapshot = DeviceStatusCollector.collect(
@@ -143,6 +146,9 @@ object StatusUploader {
                     message = "服务器 API 地址无效",
                     category = UploadFailureCategory.INVALID_CONFIG
                 )
+            }
+            if (latestSettings.tokenStatus == TokenStatus.UNREADABLE) {
+                return unreadableTokenResult()
             }
 
             val jsonBody = rawSnapshot.toUploadJson(latestSettings) { packageName ->
@@ -196,6 +202,15 @@ object StatusUploader {
             retryable = false,
             message = "上传已取消",
             category = UploadFailureCategory.CANCELLED
+        )
+    }
+
+    private fun unreadableTokenResult(): StatusUploadResult {
+        return StatusUploadResult(
+            success = false,
+            retryable = false,
+            message = "已保存的上传密钥不可读，已阻止匿名上传，请在设置中重新保存",
+            category = UploadFailureCategory.AUTH_ERROR
         )
     }
 

@@ -63,6 +63,8 @@ class SettingsActivity : AppCompatActivity() {
     private val foregroundPackages = linkedSetOf<String>()
     private var savedServerUrl = AppSettings.DEFAULT_SERVER_URL
     private var savedUploadToken = AppSettings.DEFAULT_UPLOAD_TOKEN
+    private var savedTokenUnreadable = false
+    private var savedTokenFallback = false
     private val activeAnimators = mutableListOf<ValueAnimator>()
     private var labelExecutor: ExecutorService? = null
     private var labelLoadGeneration = 0L
@@ -174,6 +176,8 @@ class SettingsActivity : AppCompatActivity() {
             val snapshot = AppSettings.snapshot(this)
             savedServerUrl = snapshot.serverUrl
             savedUploadToken = snapshot.uploadToken
+            savedTokenUnreadable = snapshot.tokenStatus == TokenStatus.UNREADABLE
+            savedTokenFallback = snapshot.tokenStatus == TokenStatus.LEGACY_PLAINTEXT
 
             savedInstanceState.getString(STATE_DRAFT_SERVER_URL)?.let { draft ->
                 if (inputServerUrl.text?.toString() != draft) {
@@ -235,6 +239,8 @@ class SettingsActivity : AppCompatActivity() {
             val snapshot = AppSettings.snapshot(this)
             savedServerUrl = snapshot.serverUrl
             savedUploadToken = snapshot.uploadToken
+            savedTokenUnreadable = snapshot.tokenStatus == TokenStatus.UNREADABLE
+            savedTokenFallback = snapshot.tokenStatus == TokenStatus.LEGACY_PLAINTEXT
 
             inputServerUrl.setText(
                 savedInstanceState?.getString(STATE_DRAFT_SERVER_URL) ?: snapshot.serverUrl
@@ -457,6 +463,11 @@ class SettingsActivity : AppCompatActivity() {
 
         if (!isValidUrl) {
             layoutServerUrl.error = getString(R.string.settings_error_server_url)
+            layoutUploadToken.error = if (savedTokenUnreadable) {
+                getString(R.string.settings_error_upload_token_unreadable)
+            } else {
+                null
+            }
             tvConnectionStatus.setText(R.string.settings_connection_status_invalid)
             updateConnectionStatusTextColor(isWarning = true)
             btnSaveConnection.isEnabled = true
@@ -464,6 +475,15 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         layoutServerUrl.error = null
+        if (savedTokenUnreadable) {
+            layoutUploadToken.error = getString(R.string.settings_error_upload_token_unreadable)
+            tvConnectionStatus.setText(R.string.settings_connection_status_token_unreadable)
+            updateConnectionStatusTextColor(isWarning = true)
+            btnSaveConnection.isEnabled = true
+            return
+        }
+
+        layoutUploadToken.error = null
         if (isDirty) {
             val isCleartext = AppSettings.isCleartextHttpUrl(draftUrl)
             tvConnectionStatus.setText(
@@ -485,12 +505,24 @@ class SettingsActivity : AppCompatActivity() {
             }
 
             AppSettings.isCleartextHttpUrl(savedServerUrl) -> {
-                tvConnectionStatus.setText(R.string.settings_connection_status_saved_http)
+                tvConnectionStatus.setText(
+                    if (savedTokenFallback) {
+                        R.string.settings_connection_status_saved_http_fallback
+                    } else {
+                        R.string.settings_connection_status_saved_http
+                    }
+                )
                 updateConnectionStatusTextColor(isWarning = true)
             }
 
             else -> {
-                tvConnectionStatus.setText(R.string.settings_connection_status_saved_https)
+                tvConnectionStatus.setText(
+                    if (savedTokenFallback) {
+                        R.string.settings_connection_status_saved_https_fallback
+                    } else {
+                        R.string.settings_connection_status_saved_https
+                    }
+                )
                 updateConnectionStatusTextColor(isWarning = false)
             }
         }
@@ -519,6 +551,8 @@ class SettingsActivity : AppCompatActivity() {
         val snapshot = AppSettings.saveConnection(this, draftUrl, draftToken)
         savedServerUrl = snapshot.serverUrl
         savedUploadToken = snapshot.uploadToken
+        savedTokenUnreadable = snapshot.tokenStatus == TokenStatus.UNREADABLE
+        savedTokenFallback = snapshot.tokenStatus == TokenStatus.LEGACY_PLAINTEXT
 
         isBindingState = true
         try {
