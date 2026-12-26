@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,6 +39,7 @@ class StatusSyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = WeakReference(this)
         createNotificationChannel()
     }
 
@@ -47,13 +49,13 @@ class StatusSyncService : Service() {
             return START_NOT_STICKY
         }
 
-        if (intent == null && !AppSettings.isAutoSyncEnabled(applicationContext)) {
+        // A previously queued start can arrive after the user tapped Stop.
+        if (!AppSettings.isAutoSyncEnabled(applicationContext)) {
             setServiceActive(false)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        AppSettings.setAutoSyncEnabled(applicationContext, true)
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
@@ -80,14 +82,19 @@ class StatusSyncService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance?.get() === this) instance = null
+        cancelActiveSync()
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun cancelActiveSync() {
         syncGeneration.incrementAndGet()
         running.set(false)
         activeToken.getAndSet(null)?.cancel()
         setServiceActive(false)
         releaseWakeLock()
         cancelNotification()
-        executor.shutdownNow()
-        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -194,16 +201,11 @@ class StatusSyncService : Service() {
     }
 
     private fun stopSyncService() {
+        cancelActiveSync()
         AppSettings.setAutoSyncEnabled(applicationContext, false)
-        syncGeneration.incrementAndGet()
-        running.set(false)
-        activeToken.getAndSet(null)?.cancel()
-        setServiceActive(false)
-        releaseWakeLock()
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
-        cancelNotification()
         stopSelf()
     }
 
@@ -268,6 +270,8 @@ class StatusSyncService : Service() {
     }
 
     companion object {
+        // Service callbacks and the home button run on the main thread.
+        private var instance: WeakReference<StatusSyncService>? = null
         private val serviceActive = AtomicBoolean(false)
         private val _runningState = MutableLiveData(false)
         val runningState: LiveData<Boolean> = _runningState
@@ -295,6 +299,10 @@ class StatusSyncService : Service() {
         }
 
         fun stop(context: Context) {
+            instance?.get()?.let {
+                it.stopSyncService()
+                return
+            }
             val appContext = context.applicationContext ?: context
             AppSettings.setAutoSyncEnabled(appContext, false)
             setServiceActive(false)

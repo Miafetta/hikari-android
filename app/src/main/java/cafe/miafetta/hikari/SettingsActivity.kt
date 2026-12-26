@@ -25,6 +25,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.isVisible
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -49,6 +50,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var inputUploadInterval: TextInputEditText
     private lateinit var inputDisplayDelay: TextInputEditText
     private lateinit var switchPrivateMode: MaterialSwitch
+    private lateinit var btnConfirmPrivacy: Button
     private lateinit var foregroundFilterSegmentControl: FrameLayout
     private lateinit var foregroundFilterSegmentIndicator: View
     private lateinit var btnForegroundFilterNone: TextView
@@ -110,6 +112,7 @@ class SettingsActivity : AppCompatActivity() {
         inputUploadInterval = findViewById(R.id.inputUploadInterval)
         inputDisplayDelay = findViewById(R.id.inputDisplayDelay)
         switchPrivateMode = findViewById(R.id.switchPrivateMode)
+        btnConfirmPrivacy = findViewById(R.id.btnConfirmPrivacy)
         foregroundFilterSegmentControl = findViewById(R.id.foregroundFilterSegmentControl)
         foregroundFilterSegmentIndicator = findViewById(R.id.foregroundFilterSegmentIndicator)
         btnForegroundFilterNone = findViewById(R.id.btnForegroundFilterNone)
@@ -142,6 +145,13 @@ class SettingsActivity : AppCompatActivity() {
         )
         btnRequestPermission.setOnClickListener { handlePermissionRequest() }
         btnSaveConnection.setOnClickListener { saveConnection() }
+        btnConfirmPrivacy.setOnClickListener {
+            val saved = AppSettings.confirmPrivacy(
+                this, switchPrivateMode.isChecked, currentForegroundFilterMode, foregroundPackages
+            )
+            showPrivacySaveState(saved)
+            if (!saved.privacyPending) AppToast.show(this, R.string.privacy_save_confirmed)
+        }
         btnAddForegroundPackage.setOnClickListener { showPackagePicker() }
         btnClearForegroundPackages.setOnClickListener {
             applyForegroundPackages(emptyList())
@@ -263,6 +273,7 @@ class SettingsActivity : AppCompatActivity() {
                 ?.getStringArrayList(STATE_FOREGROUND_PACKAGES)
                 ?: snapshot.foregroundFilterPackages
             foregroundPackages.addAll(initialPackages)
+            showPrivacySaveState(snapshot)
 
             currentForegroundFilterMode = savedInstanceState
                 ?.getString(STATE_FOREGROUND_FILTER_MODE)
@@ -356,7 +367,7 @@ class SettingsActivity : AppCompatActivity() {
 
         switchPrivateMode.setOnCheckedChangeListener { _, isChecked ->
             if (!isBindingState) {
-                AppSettings.savePrivateMode(this, isChecked)
+                showPrivacySaveState(AppSettings.savePrivateMode(this, isChecked))
             }
         }
 
@@ -591,7 +602,10 @@ class SettingsActivity : AppCompatActivity() {
         }
         discardDialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.settings_discard_changes_title)
-            .setMessage(R.string.settings_discard_changes_message)
+            .setMessage(
+                if (btnConfirmPrivacy.isVisible) R.string.discard_with_privacy_pending
+                else R.string.settings_discard_changes_message
+            )
             .setNegativeButton(R.string.action_continue_editing, null)
             .setPositiveButton(R.string.action_discard_changes) { _, _ ->
                 finish()
@@ -611,6 +625,13 @@ class SettingsActivity : AppCompatActivity() {
         packagePickerLauncher.launch(intent)
     }
 
+    private fun showPrivacySaveState(snapshot: SettingsSnapshot) {
+        btnConfirmPrivacy.isVisible = snapshot.privacyPending
+        if (snapshot.privacyPending) {
+            AppToast.show(this, R.string.privacy_save_pending, android.widget.Toast.LENGTH_LONG)
+        }
+    }
+
     private fun applyForegroundPackages(packages: Collection<String>) {
         val normalized = packages.map { it.trim() }
             .filter { it.isNotBlank() }
@@ -622,7 +643,8 @@ class SettingsActivity : AppCompatActivity() {
             normalized
         )
         foregroundPackages.clear()
-        foregroundPackages.addAll(snapshot.foregroundFilterPackages)
+        foregroundPackages.addAll(normalized)
+        showPrivacySaveState(snapshot)
         updateForegroundPackagesText()
         updateForegroundFilterUi()
     }
@@ -665,7 +687,7 @@ class SettingsActivity : AppCompatActivity() {
         currentForegroundFilterMode = mode
         updateForegroundFilterUi()
         updateForegroundFilterSegment(animated)
-        AppSettings.saveForegroundFilter(this, currentForegroundFilterMode, foregroundPackages)
+        showPrivacySaveState(AppSettings.saveForegroundFilter(this, currentForegroundFilterMode, foregroundPackages))
     }
 
     private fun updateForegroundFilterSegment(animated: Boolean) {

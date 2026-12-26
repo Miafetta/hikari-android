@@ -6,6 +6,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -25,6 +26,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 class SettingsPersistenceTest {
@@ -35,6 +38,35 @@ class SettingsPersistenceTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         AppSettings.resetForTesting(context)
+    }
+
+    @Test
+    fun interruptedPrivacySave_requiresExplicitConfirmationEvenWithInvalidUrlDraft() {
+        AppSettings.saveConnection(context, SERVER_A, TOKEN_A)
+        // Simulate process death after approval was revoked but before preferences reached disk.
+        assertTrue(File(context.noBackupFilesDir, "privacy/saved").delete())
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val retry = activity.findViewById<Button>(R.id.btnConfirmPrivacy)
+            assertEquals(View.VISIBLE, retry.visibility)
+            assertEquals(activity.getString(R.string.privacy_save_pending), ShadowToast.getTextOfLatestToast())
+            activity.findViewById<TextInputEditText>(R.id.inputServerUrl).setText("https://")
+            activity.findViewById<MaterialSwitch>(R.id.switchPrivateMode).isChecked = true
+            activity.findViewById<TextView>(R.id.btnForegroundFilterBlacklist).performClick()
+            assertTrue(AppSettings.snapshot(context).privacyPending)
+            retry.performClick()
+            assertEquals(View.GONE, retry.visibility)
+            AppSettings.resetForTesting()
+            val saved = AppSettings.snapshot(context)
+            assertFalse(saved.privacyPending)
+            assertTrue(saved.privateMode)
+            assertEquals(AppSettings.FOREGROUND_FILTER_BLACKLIST, saved.foregroundFilterMode)
+            assertEquals(SERVER_A, saved.serverUrl)
+            assertEquals(TOKEN_A, saved.uploadToken)
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 
     @Test

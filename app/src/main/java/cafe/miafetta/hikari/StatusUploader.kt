@@ -83,6 +83,7 @@ object StatusUploader {
         }
 
         val startSettings = AppSettings.snapshot(context)
+        if (startSettings.privacyPending) return privacyPendingResult(context)
         if (expectedConnectionVersion != null &&
             startSettings.connectionVersion != expectedConnectionVersion
         ) {
@@ -124,6 +125,7 @@ object StatusUploader {
             }
 
             val latestSettings = AppSettings.snapshot(context)
+            if (latestSettings.privacyPending) return privacyPendingResult(context)
             if ((expectedConnectionVersion != null &&
                     latestSettings.connectionVersion != expectedConnectionVersion) ||
                 latestSettings.connectionVersion != startSettings.connectionVersion
@@ -179,7 +181,9 @@ object StatusUploader {
                 .addNetworkInterceptor { chain ->
                     // DNS, connection setup and TLS can outlive the settings used to serialize the body.
                     val current = AppSettings.snapshot(context)
-                    if (current.connectionVersion != latestSettings.connectionVersion ||
+                    if (cancellationToken?.isCancelled == true ||
+                        current.privacyPending ||
+                        current.connectionVersion != latestSettings.connectionVersion ||
                         current.privacyVersion != latestSettings.privacyVersion ||
                         current.tokenStatus == TokenStatus.UNREADABLE ||
                         current.uploadToken != latestSettings.uploadToken ||
@@ -233,6 +237,13 @@ object StatusUploader {
             category = UploadFailureCategory.CANCELLED
         )
     }
+
+    private fun privacyPendingResult(context: Context) = StatusUploadResult(
+        success = false,
+        retryable = false,
+        message = context.getString(R.string.privacy_save_pending),
+        category = UploadFailureCategory.INVALID_CONFIG
+    )
 
     private fun unreadableTokenResult(): StatusUploadResult {
         return StatusUploadResult(

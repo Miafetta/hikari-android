@@ -52,7 +52,7 @@ data class DeviceStatusSnapshot(
         settings: SettingsSnapshot,
         appLabelResolver: (String) -> String?
     ): DeviceStatusSnapshot {
-        if (settings.privateMode) {
+        if (settings.hideStatus) {
             return privateSnapshot()
         }
 
@@ -146,7 +146,7 @@ object DeviceStatusCollector {
         if (cancellationToken?.isCancelled == true) {
             throw UploadCancelledException()
         }
-        if (settings?.privateMode == true) {
+        if (settings?.hideStatus == true) {
             return DeviceStatusSnapshot.privateSnapshot()
         }
         collectOverride?.let { override ->

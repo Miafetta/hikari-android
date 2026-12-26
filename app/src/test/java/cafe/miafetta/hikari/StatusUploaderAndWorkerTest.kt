@@ -1,6 +1,8 @@
 package cafe.miafetta.hikari
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
 import androidx.work.testing.TestWorkerBuilder
@@ -304,11 +306,13 @@ class StatusUploaderAndWorkerTest {
             { AppSettings.saveForegroundFilter(context, AppSettings.FOREGROUND_FILTER_WHITELIST, setOf("allowed.example")) },
             { AppSettings.saveConnection(context, url, "replacement") },
             { AppSettings.saveConnection(context, other.url("/").toString(), "other") },
-            { AppSettings.savePrivateMode(context, true) }
+            { AppSettings.savePrivateMode(context, true) },
+            { AppSettings.savePrivateMode(failingPrivacyContext(), false) }
         )
         for (change in changes) {
             server.enqueue(MockResponse().setResponseCode(200))
             AppSettings.saveConnection(context, url, "test-token")
+            AppSettings.savePrivateMode(context, false)
             StatusUploader.clientOverride = OkHttpClient.Builder()
                 .addNetworkInterceptor { chain ->
                     change()
@@ -521,6 +525,84 @@ class StatusUploaderAndWorkerTest {
                 UploadFailureCategory.CANCELLED.name,
                 cancelWorkResult!!.outputData.getString(StatusWorker.KEY_RESULT_CATEGORY)
             )
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun failedPrivateModeCommit_blocksQueuedUploadAfterRestart() {
+        assertFailedPrivacyWriteBlocksUpload { AppSettings.savePrivateMode(it, true) }
+    }
+
+    @Test
+    fun failedFilterCommit_blocksQueuedUploadAfterRestart() {
+        assertFailedPrivacyWriteBlocksUpload {
+            AppSettings.saveForegroundFilter(it, AppSettings.FOREGROUND_FILTER_BLACKLIST, setOf("com.example.demo"))
+        }
+    }
+
+    private fun failingPrivacyContext(): Context {
+        // Only this process sees the failed edit. The next process reads the original file.
+        return object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                if (name != "hikari_preferences") return super.getSharedPreferences(name, mode)
+                val memory = super.getSharedPreferences("failed_edit", mode)
+                return object : SharedPreferences by memory {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = memory.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun commit(): Boolean {
+                                editor.apply()
+                                return false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun assertFailedPrivacyWriteBlocksUpload(change: (Context) -> Unit) {
+        val server = startServer()
+        server.enqueue(MockResponse().setResponseCode(200))
+        AppSettings.saveConnection(context, server.url("/").toString(), "")
+        val queued = currentConnection()
+        ShizukuShell.statusProvider = { ShizukuStatus.AUTHORIZED }
+        val collections = AtomicInteger()
+        DeviceStatusCollector.collectOverride = { _, _ ->
+            collections.incrementAndGet()
+            sampleSnapshot()
+        }
+
+        val failing = failingPrivacyContext()
+        change(failing)
+        assertTrue(AppSettings.snapshot(failing).privacyPending)
+        assertFalse(StatusUploader.upload(failing).success)
+        AppSettings.resetForTesting()
+        assertTrue(AppSettings.snapshot(context).privacyPending)
+        assertEquals(DeviceStatusSnapshot.privateSnapshot(), sampleSnapshot().toUploadPreview(context))
+        AppSettings.saveDisplayDelay(context, 5)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val worker = TestWorkerBuilder<StatusWorker>(context, executor).setInputData(queued).build()
+            val result = worker.doWork()
+            assertEquals(0, server.requestCount)
+            assertTrue(result is ListenableWorker.Result.Failure)
+            assertEquals(UploadFailureCategory.INVALID_CONFIG.name,
+                result.outputData.getString(StatusWorker.KEY_RESULT_CATEGORY))
+            assertFalse(StatusUploader.upload(context).success)
+            assertEquals(0, collections.get())
+            assertEquals(0, server.requestCount)
+            val confirmed = AppSettings.confirmPrivacy(
+                context, false, AppSettings.FOREGROUND_FILTER_BLACKLIST, setOf("com.example.demo")
+            )
+            assertFalse(confirmed.privacyPending)
+            assertTrue(StatusUploader.upload(context).success)
+            val json = JSONObject(server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8())
+            assertEquals("none", json.getString("current_app_package"))
+            assertEquals("none", json.getString("current_app_name"))
         } finally {
             executor.shutdownNow()
         }

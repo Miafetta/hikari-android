@@ -153,6 +153,7 @@ class StatusSyncServiceAndControlsTest {
         val serviceController = Robolectric.buildService(StatusSyncService::class.java).create()
         try {
             val service = serviceController.get()
+            AppSettings.setAutoSyncEnabled(context, true)
             service.onStartCommand(
                 Intent(context, StatusSyncService::class.java)
                     .setAction(StatusSyncService.ACTION_START),
@@ -191,6 +192,54 @@ class StatusSyncServiceAndControlsTest {
     }
 
     @Test
+    fun homeStop_beforeHeaders_cancelsWithoutWaitingForDestroy_andPreservesManualWork() {
+        val server = startServer()
+        server.enqueue(MockResponse().setResponseCode(200))
+        AppSettings.saveConnection(context, server.url("/").toString(), "")
+        ShizukuShell.statusProvider = { ShizukuStatus.AUTHORIZED }
+        ShizukuShell.commandExecutor = { _, _, _ -> "ok" }
+        DeviceStatusCollector.collectOverride = { _, _ -> sampleSnapshot() }
+        val connected = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val ended = CountDownLatch(1)
+        StatusUploader.clientOverride = OkHttpClient.Builder()
+            .addNetworkInterceptor { chain ->
+                connected.countDown()
+                check(resume.await(10, TimeUnit.SECONDS))
+                chain.proceed(chain.request())
+            }
+            .eventListener(object : EventListener() {
+                override fun callFailed(call: Call, ioe: java.io.IOException) = ended.countDown()
+                override fun callEnd(call: Call) = ended.countDown()
+            })
+            .build()
+        val service = Robolectric.buildService(StatusSyncService::class.java).create()
+        AppSettings.setAutoSyncEnabled(context, true)
+        service.get().onStartCommand(Intent(StatusSyncService.ACTION_START), 0, 1)
+        val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            assertTrue(connected.await(3, TimeUnit.SECONDS))
+            screen.get().findViewById<Button>(R.id.btnUploadNow).performClick()
+            awaitCondition { manualUploadState() == WorkInfo.State.ENQUEUED }
+            screen.get().findViewById<Button>(R.id.btnStop).performClick()
+            resume.countDown()
+            assertTrue(ended.await(3, TimeUnit.SECONDS))
+            assertEquals(0, server.requestCount)
+            assertFalse(StatusSyncService.isRunning())
+            assertFalse(AppSettings.isAutoSyncEnabled(context))
+            assertEquals(WorkInfo.State.ENQUEUED, manualUploadState())
+            assertFalse(ShadowPowerManager.getLatestWakeLock()?.isHeld == true)
+            assertEquals(Service.START_NOT_STICKY,
+                service.get().onStartCommand(Intent(StatusSyncService.ACTION_START), 0, 2))
+            assertFalse(StatusSyncService.isRunning())
+        } finally {
+            resume.countDown()
+            service.destroy()
+            screen.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun syncService_callTimeout_doesNotStopNextCycle() {
         val server = startServer()
         server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS))
@@ -208,6 +257,7 @@ class StatusSyncServiceAndControlsTest {
             .callTimeout(500, TimeUnit.MILLISECONDS).build()
         val controller = Robolectric.buildService(StatusSyncService::class.java).create()
         try {
+            AppSettings.setAutoSyncEnabled(context, true)
             controller.get().onStartCommand(Intent(StatusSyncService.ACTION_START), 0, 1)
             awaitCondition { server.requestCount == 2 }
             assertTrue(StatusSyncService.isRunning())

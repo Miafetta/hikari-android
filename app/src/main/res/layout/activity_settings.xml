@@ -324,6 +324,14 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnConfirmPrivacy"
+                style="@style/HikariButton"
+                android:layout_width="match_parent"
+                android:layout_marginTop="12dp"
+                android:text="@string/action_confirm_privacy"
+                android:visibility="gone" />
+
             <com.google.android.material.card.MaterialCardView
                 style="@style/HikariCard"
                 android:layout_marginTop="12dp">

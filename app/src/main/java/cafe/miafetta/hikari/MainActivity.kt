@@ -120,14 +120,7 @@ class MainActivity : AppCompatActivity() {
             when (ShizukuShell.status()) {
                 ShizukuStatus.AUTHORIZED -> {
                     val settings = AppSettings.snapshot(this)
-                    if (!hasValidConfiguredServerUrl(settings)) {
-                        AppToast.show(this, R.string.toast_server_url_required)
-                        return@setOnClickListener
-                    }
-                    if (settings.tokenStatus == TokenStatus.UNREADABLE) {
-                        AppToast.show(this, R.string.toast_upload_token_unreadable)
-                        return@setOnClickListener
-                    }
+                    if (!canUpload(settings)) return@setOnClickListener
                     enqueueImmediateUpload(settings)
                     AppToast.show(this, R.string.toast_upload_once_enqueued)
                 }
@@ -223,7 +216,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val settings = AppSettings.snapshot(this)
-        if (settings.privateMode) {
+        if (settings.hideStatus) {
             ++previewRequestSeq
             activePreviewToken?.cancel()
             activePreviewToken = null
@@ -516,7 +509,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val startSettings = AppSettings.snapshot(this)
-        if (startSettings.privateMode) {
+        if (startSettings.hideStatus) {
             activePreviewToken = null
             lastRawSnapshot = null
             lastCollectedAtMillis = null
@@ -564,7 +557,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val latestSettings = AppSettings.snapshot(this)
-                    if (latestSettings.privateMode) {
+                    if (latestSettings.hideStatus) {
                         lastRawSnapshot = null
                         lastCollectedAtMillis = null
                         showPrivateModePreview(latestSettings)
@@ -602,7 +595,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPrivateModePreview(settings: SettingsSnapshot) {
-        val baseStatus = getString(R.string.preview_private_mode_active)
+        val baseStatus = getString(
+            if (settings.privacyPending) R.string.privacy_save_pending else R.string.preview_private_mode_active
+        )
         tvLastUpdated.text = appendDelaySuffix(baseStatus, settings.displayDelayMinutes)
         renderPreviewFields(DeviceStatusSnapshot.privateSnapshot())
         lastRenderedPrivacyVersion = settings.privacyVersion
@@ -707,20 +702,20 @@ class MainActivity : AppCompatActivity() {
             .let { if (it.length > 360) it.take(360) + "\n..." else it }
     }
 
-    private fun hasValidConfiguredServerUrl(settings: SettingsSnapshot): Boolean {
-        return settings.serverUrl.isNotBlank() && AppSettings.isValidServerUrl(settings.serverUrl)
+    private fun canUpload(settings: SettingsSnapshot): Boolean {
+        val message = when {
+            settings.privacyPending -> R.string.privacy_save_pending
+            settings.serverUrl.isBlank() || !AppSettings.isValidServerUrl(settings.serverUrl) ->
+                R.string.toast_server_url_required
+            settings.tokenStatus == TokenStatus.UNREADABLE -> R.string.toast_upload_token_unreadable
+            else -> return true
+        }
+        AppToast.show(this, message)
+        return false
     }
 
     private fun startForegroundSync() {
-        val settings = AppSettings.snapshot(this)
-        if (!hasValidConfiguredServerUrl(settings)) {
-            AppToast.show(this, R.string.toast_server_url_required)
-            return
-        }
-        if (settings.tokenStatus == TokenStatus.UNREADABLE) {
-            AppToast.show(this, R.string.toast_upload_token_unreadable)
-            return
-        }
+        if (!canUpload(AppSettings.snapshot(this))) return
         if (!ensureNotificationPermission()) {
             return
         }
@@ -729,14 +724,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startForegroundSyncService() {
         val settings = AppSettings.snapshot(this)
-        if (!hasValidConfiguredServerUrl(settings)) {
-            AppToast.show(this, R.string.toast_server_url_required)
-            return
-        }
-        if (settings.tokenStatus == TokenStatus.UNREADABLE) {
-            AppToast.show(this, R.string.toast_upload_token_unreadable)
-            return
-        }
+        if (!canUpload(settings)) return
         runCatching {
             WorkManager.getInstance(this).cancelUniqueWork(StatusWorker.RECURRING_WORK_NAME)
         }

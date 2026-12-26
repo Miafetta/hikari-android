@@ -21,7 +21,9 @@
 5. Under **Privacy (Private mode)**, toggle whether to replace all 7 status fields with `"none"`. This saves immediately and independently, even if the URL or numeric inputs contain draft errors.
 6. Under **Foreground app filter**, choose **Off**, **Blacklist**, or **Whitelist**. Mode switches, package picker selections, and **Clear list** all save immediately and independently. **An empty blacklist or whitelist hides nothing**—Settings displays an explicit warning whenever Blacklist or Whitelist is selected with an empty package list.
 
-If you attempt to leave Settings while there is an unsaved connection draft or an invalid interval/delay draft, Hikari shows a confirmation dialog explaining that unsaved/invalid inputs will be discarded while already-saved privacy and filter settings remain in effect.
+If a privacy write fails or is interrupted, Hikari hides the preview and blocks uploads across restarts. Review the private mode switch, foreground filter and selected apps, then tap **Confirm and save privacy settings again** (确认并重新保存隐私设置). After a restart, the controls may show the previously saved values. Reapply any missing changes before confirming. Automatic sync can resume on its next cycle. Resubmit failed manual jobs.
+
+When leaving Settings, you can discard a connection draft or invalid interval or delay without changing the saved privacy policy. Discarding a draft cannot lift a pending privacy block.
 
 When opening the app picker to manage foreground filter packages, Hikari loads installed apps asynchronously on a background executor and displays a loading dialog until ready (or dismisses it and shows an error state if loading fails). You can search by app name or package name, toggle system components, and see or remove previously selected packages that have since been uninstalled. Selections and search filters survive screen rotation. The installed app list is only read locally and is never uploaded.
 

@@ -92,6 +92,10 @@
     <string name="settings_discard_changes_message">连接配置中的未保存更改或无效的数值输入将被放弃；已修改的隐私与前台应用过滤设置已立即生效并保留。</string>
     <string name="toast_connection_saved">已保存连接配置</string>
     <string name="settings_connection_save_failed">连接配置保存失败，已保留原配置，请检查可用空间后重试</string>
+    <string name="privacy_save_pending">隐私设置未能确认保存，已暂停上传。请在设置中核对隐私开关和应用名单后重新保存。</string>
+    <string name="action_confirm_privacy">确认并重新保存隐私设置</string>
+    <string name="privacy_save_confirmed">隐私设置已保存，可以上传</string>
+    <string name="discard_with_privacy_pending">放弃未保存的输入并返回？隐私设置仍待确认，上传将继续暂停。</string>
     <string name="toast_sync_started">已开启自动同步，上传间隔为 %1$d 分钟</string>
     <string name="toast_sync_start_failed">无法启动前台同步服务，请检查系统通知或后台限制</string>
     <string name="toast_sync_stopped">已停止自动同步</string>

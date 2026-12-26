@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.File
 
 enum class TokenStatus {
     EMPTY,
@@ -23,8 +24,11 @@ data class SettingsSnapshot(
     val configVersion: Long,
     val connectionVersion: Long,
     val privacyVersion: Long,
-    val tokenStatus: TokenStatus = TokenStatus.EMPTY
-)
+    val tokenStatus: TokenStatus = TokenStatus.EMPTY,
+    val privacyPending: Boolean = false
+) {
+    val hideStatus: Boolean get() = privateMode || privacyPending
+}
 
 object AppSettings {
     const val DEFAULT_SERVER_URL = ""
@@ -67,6 +71,7 @@ object AppSettings {
     internal const val TOKEN_MODE_PLAINTEXT_FALLBACK = "plaintext_fallback"
 
     private val lock = Any()
+    private var privacyWriteFailed = false
     private val validUrlSchemes = setOf("http", "https")
     private val foregroundFilterModes = setOf(
         FOREGROUND_FILTER_NONE,
@@ -83,7 +88,7 @@ object AppSettings {
             val connPrefs = connectionPrefs(context)
             val legacy = legacyPrefs(context)
             val migrated = migrateLegacyConnectionIfNeededLocked(legacy, connPrefs)
-            val snapshot = readSnapshotLocked(settingsPrefs, connPrefs)
+            val snapshot = readSnapshotLocked(context, settingsPrefs, connPrefs)
             if (migrated) snapshot else snapshot.copy(
                 serverUrl = legacy.getString(KEY_SERVER_URL, null).orEmpty().trim(),
                 uploadToken = "",
@@ -148,7 +153,7 @@ object AppSettings {
         }
 
     fun savePrivateMode(context: Context, privateMode: Boolean): SettingsSnapshot =
-        updateSettings(context, privacyChanged = true) {
+        updatePrivacy(context) {
             putBoolean(KEY_PRIVATE_MODE, privateMode)
         }
 
@@ -156,23 +161,58 @@ object AppSettings {
         context: Context,
         mode: String,
         packages: Set<String>
-    ): SettingsSnapshot = updateSettings(context, privacyChanged = true) {
+    ): SettingsSnapshot = updatePrivacy(context) {
         putString(KEY_FOREGROUND_FILTER_MODE, normalizeForegroundFilterMode(mode))
         putStringSet(KEY_FOREGROUND_FILTER_PACKAGES, normalizePackages(packages))
     }
 
+    fun confirmPrivacy(
+        context: Context, privateMode: Boolean, mode: String, packages: Set<String>
+    ): SettingsSnapshot = updatePrivacy(context, confirm = true) {
+        putBoolean(KEY_PRIVATE_MODE, privateMode)
+        putString(KEY_FOREGROUND_FILTER_MODE, normalizeForegroundFilterMode(mode))
+        putStringSet(KEY_FOREGROUND_FILTER_PACKAGES, normalizePackages(packages))
+    }
+
+    // Initialize once on install or upgrade. A missing approval in an existing directory survives restart.
+    private fun privacyApproval(context: Context): File? = runCatching {
+        val directory = File(requireNotNull(context.noBackupFilesDir), "privacy")
+        val approval = File(directory, "saved")
+        if (!directory.exists() && directory.mkdir()) approval.createNewFile()
+        approval
+    }.getOrNull()
+
+    private inline fun updatePrivacy(
+        context: Context,
+        confirm: Boolean = false,
+        change: SharedPreferences.Editor.() -> Unit
+    ): SettingsSnapshot = synchronized(lock) {
+        val settings = prefs(context)
+        val approval = privacyApproval(context)
+        val wasPending = privacyWriteFailed || approval?.isFile != true
+        privacyWriteFailed = true
+        // Revoke before commit: SharedPreferences can publish a failed edit to memory.
+        if (approval == null || !runCatching { !approval.exists() || approval.delete() }.getOrDefault(false)) {
+            return snapshot(context)
+        }
+        val editor = settings.edit()
+        editor.change()
+        editor.putLong(KEY_CONFIG_VERSION, settings.getLong(KEY_CONFIG_VERSION, 0L) + 1)
+        editor.putLong(KEY_PRIVACY_VERSION, settings.getLong(KEY_PRIVACY_VERSION, 0L) + 1)
+        if (editor.commit() && (!wasPending || confirm)) {
+            privacyWriteFailed = !runCatching { approval.createNewFile() }.getOrDefault(false)
+        }
+        snapshot(context)
+    }
+
     private inline fun updateSettings(
         context: Context,
-        privacyChanged: Boolean = false,
         change: SharedPreferences.Editor.() -> Unit
     ): SettingsSnapshot = synchronized(lock) {
         val settings = prefs(context)
         settings.edit(commit = true) {
             change()
             putLong(KEY_CONFIG_VERSION, settings.getLong(KEY_CONFIG_VERSION, 0L) + 1)
-            if (privacyChanged) {
-                putLong(KEY_PRIVACY_VERSION, settings.getLong(KEY_PRIVACY_VERSION, 0L) + 1)
-            }
         }
         snapshot(context)
     }
@@ -200,7 +240,9 @@ object AppSettings {
     internal fun resetForTesting(context: Context? = null) {
         synchronized(lock) {
             tokenCipher = AndroidKeystoreTokenCipher()
+            privacyWriteFailed = false
             if (context != null) {
+                privacyApproval(context)?.createNewFile()
                 legacyPrefs(context).edit(commit = true) { clear() }
                 prefs(context).edit(commit = true) { clear() }
                 connectionPrefs(context).edit(commit = true) { clear() }
@@ -349,6 +391,7 @@ object AppSettings {
     }
 
     private fun readSnapshotLocked(
+        context: Context,
         settingsPrefs: SharedPreferences,
         connPrefs: SharedPreferences
     ): SettingsSnapshot {
@@ -387,7 +430,8 @@ object AppSettings {
             configVersion = configVersion + connectionVersion,
             connectionVersion = connectionVersion,
             privacyVersion = privacyVersion,
-            tokenStatus = tokenStatus
+            tokenStatus = tokenStatus,
+            privacyPending = privacyWriteFailed || privacyApproval(context)?.isFile != true
         )
     }
 
