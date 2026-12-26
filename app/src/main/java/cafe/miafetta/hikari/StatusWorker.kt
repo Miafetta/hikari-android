@@ -21,9 +21,13 @@ class StatusWorker(context: Context, params: WorkerParameters) : Worker(context,
             return Result.failure(buildOutputData("上传已取消", UploadFailureCategory.CANCELLED))
         }
 
-        val expectedConnectionVersion = inputData
-            .getLong(KEY_ENQUEUED_CONNECTION_VERSION, -1L)
-            .takeIf { it >= 0L }
+        val expectedConnectionVersion = inputData.getLong(KEY_ENQUEUED_CONNECTION_VERSION, -1L)
+        if (expectedConnectionVersion < 0L) {
+            return Result.failure(buildOutputData("旧任务无法确认上传目标，请重新提交", UploadFailureCategory.SUPERSEDED))
+        }
+        if (runAttemptCount > MAX_RETRY_ATTEMPTS) {
+            return Result.failure(buildOutputData("重试次数已达上限", UploadFailureCategory.RETRY_EXHAUSTED))
+        }
 
         val result = StatusUploader.upload(
             context = applicationContext,

@@ -4,6 +4,35 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+abstract class WriteBuildRevision : DefaultTask() {
+    @get:Input abstract val revision: Property<String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun writeRevision() {
+        outputDir.file("hikari-build-sha.txt").get().asFile.writeText(revision.get())
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val root = rootProject.projectDir
+    val gitRevision = if (root.resolve(".git").exists()) {
+        providers.exec {
+            workingDir(root)
+            commandLine("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status",
+                "--porcelain=v2", "--branch", "--untracked-files=all")
+        }.standardOutput.asText.map { status ->
+            val lines = status.lineSequence().filter { it.isNotBlank() }
+            if (lines.any { !it.startsWith("# ") }) "unverified"
+            else lines.first { it.startsWith("# branch.oid ") }.removePrefix("# branch.oid ")
+        }
+    } else providers.provider { "unverified" }
+    val task = tasks.register<WriteBuildRevision>("writeReleaseBuildRevision") {
+        revision.set(gitRevision)
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(task, WriteBuildRevision::outputDir)
+}
+
 val releaseSigningPropertiesFile = rootProject.file("release-signing.properties")
 val releaseSigningProperties = Properties().apply {
     if (releaseSigningPropertiesFile.isFile) {

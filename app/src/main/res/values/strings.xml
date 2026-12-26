@@ -91,6 +91,7 @@
     <string name="settings_discard_changes_title">放弃未保存的更改？</string>
     <string name="settings_discard_changes_message">连接配置中的未保存更改或无效的数值输入将被放弃；已修改的隐私与前台应用过滤设置已立即生效并保留。</string>
     <string name="toast_connection_saved">已保存连接配置</string>
+    <string name="settings_connection_save_failed">连接配置保存失败，已保留原配置，请检查可用空间后重试</string>
     <string name="toast_sync_started">已开启自动同步，上传间隔为 %1$d 分钟</string>
     <string name="toast_sync_start_failed">无法启动前台同步服务，请检查系统通知或后台限制</string>
     <string name="toast_sync_stopped">已停止自动同步</string>
@@ -100,6 +101,7 @@
     <string name="toast_upload_token_unreadable">已保存的上传密钥不可读，请先在设置中重新保存</string>
     <string name="manual_upload_status_enqueued">手动上传已排队，等待网络可用</string>
     <string name="manual_upload_status_running">正在执行手动上传…</string>
+    <string name="manual_upload_status_retry_running">正在重试手动上传（第 %1$d/%2$d 次）</string>
     <string name="manual_upload_status_retrying">手动上传准备重试（第 %1$d/%2$d 次）</string>
     <string name="manual_upload_status_succeeded">最近手动上传成功：%1$s</string>
     <string name="manual_upload_status_failed">最近手动上传失败：%1$s（%2$s）</string>

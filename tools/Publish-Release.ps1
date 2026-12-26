@@ -70,38 +70,23 @@ function Invoke-ExternalCommand {
         [string[]]$Arguments = @()
     )
 
-    $stderrFile = Join-Path ([System.IO.Path]::GetTempPath()) ("hikari-stderr-" + [guid]::NewGuid().ToString('N') + '.tmp')
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
         if ($Executable.EndsWith('.ps1', [System.StringComparison]::OrdinalIgnoreCase)) {
             $pwshExe = Get-PwshExecutable
             $runArgs = @('-NoProfile', '-NonInteractive', '-File', $Executable) + @($Arguments)
-            $stdoutRaw = & $pwshExe @runArgs 2>$stderrFile
+            $stdoutRaw = & $pwshExe @runArgs 2>&1
         } else {
-            $stdoutRaw = & $Executable @Arguments 2>$stderrFile
+            $stdoutRaw = & $Executable @Arguments 2>&1
         }
         $exitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevPref
     }
 
-    $stderrText = ''
-    if (Test-Path -LiteralPath $stderrFile -PathType Leaf) {
-        try {
-            $stderrText = [System.IO.File]::ReadAllText($stderrFile, [System.Text.Encoding]::UTF8).Trim()
-        } finally {
-            Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    $stdoutLines = @(
-        foreach ($entry in @($stdoutRaw)) {
-            if ($null -ne $entry) {
-                [string]$entry
-            }
-        }
-    )
+    $stderrText = (@($stdoutRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+    $stdoutLines = @($stdoutRaw | Where-Object { $null -ne $_ -and $_ -isnot [System.Management.Automation.ErrorRecord] })
 
     return [pscustomobject]@{
         ExitCode    = $exitCode
@@ -231,6 +216,27 @@ function Assert-RemoteTagMatchesCommit {
     }
     if ($resolvedRemoteSha -cne $ExpectedSha) {
         throw "Remote tag 'refs/tags/$Tag' points to '$resolvedRemoteSha', expected HEAD commit '$ExpectedSha'."
+    }
+}
+
+function Get-TagReleases {
+    param([string]$Tag)
+
+    $response = Invoke-ExternalCommand -Executable $GhPath -Arguments @(
+        'api', "repos/$Repo/releases?per_page=100", '--paginate', '--slurp'
+    )
+    if ($response.ExitCode -ne 0) {
+        throw "Unable to list all releases (exit $($response.ExitCode)): $($response.Stderr)"
+    }
+    $pages = $response.Stdout | ConvertFrom-Json -NoEnumerate
+    if ($pages -isnot [array] -or $pages.Count -eq 0) {
+        throw 'Expected a paginated GitHub release list.'
+    }
+    foreach ($page in $pages) {
+        if ($page -isnot [array]) { throw 'Invalid release page.' }
+        foreach ($release in $page) {
+            if ([string]$release.tag_name -ceq $Tag) { $release }
+        }
     }
 }
 
@@ -507,7 +513,7 @@ try {
     }
     $originUrlRaw = $originRes.Stdout.Trim()
     $sanitizedOriginUrl = $originUrlRaw -replace '(https?://)[^/@\s]+@', '$1***@'
-    if ($originUrlRaw -notmatch '(?i)github\.com[:/]Miafetta/hikari-android(\.git)?$') {
+    if ($originUrlRaw -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)Miafetta/hikari-android(\.git)?$') {
         throw "Git origin remote URL does not match github.com/Miafetta/hikari-android: '$sanitizedOriginUrl'"
     }
 
@@ -550,13 +556,14 @@ try {
     $resolvedPrevTag = $PrevTag.Trim()
     if ([string]::IsNullOrWhiteSpace($resolvedPrevTag)) {
         $tagsRes = Invoke-ExternalCommand -Executable $GitPath -Arguments @('-C', $resolvedRepoRoot, 'tag', '--merged', 'HEAD', '--list', 'v*', '--sort=-v:refname')
-        if ($tagsRes.ExitCode -eq 0) {
-            foreach ($candidateTag in @($tagsRes.StdoutLines)) {
-                $trimmedTag = $candidateTag.Trim()
-                if (-not [string]::IsNullOrWhiteSpace($trimmedTag) -and $trimmedTag -cne $tagName) {
-                    $resolvedPrevTag = $trimmedTag
-                    break
-                }
+        if ($tagsRes.ExitCode -ne 0) {
+            throw "Failed to list previous tags (exit $($tagsRes.ExitCode)): $($tagsRes.Stderr)"
+        }
+        foreach ($candidateTag in @($tagsRes.StdoutLines)) {
+            $trimmedTag = $candidateTag.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($trimmedTag) -and $trimmedTag -cne $tagName) {
+                $resolvedPrevTag = $trimmedTag
+                break
             }
         }
     }
@@ -600,7 +607,7 @@ try {
         Write-Output 'Planned commands for future authorized execution:'
         Write-Output "  1) Verify & stage locally : Verify-Release.ps1 + stage $($expectedAssetNames -join ', ')"
         Write-Output "  2) Create draft release   : gh release create $tagName <3 whitelisted APKs> --repo $Repo --draft --verify-tag --title `"Hikari $Version`" --notes-file release-notes.md"
-        Write-Output "  3) Promote verified draft : gh release edit $tagName --repo $Repo --draft=false --latest"
+        Write-Output "  3) Promote verified draft : gh api repos/$Repo/releases/<DraftId> --method PATCH --field draft=false --raw-field make_latest=true"
         exit 0
     }
 
@@ -647,7 +654,7 @@ try {
         Copy-Item -LiteralPath $resolvedApkFullPath -Destination $aliasPath -Force
 
         # Re-verify candidate + all 3 staged copies byte-identically
-        $null = Invoke-VerifyReleaseScript `
+        $stagedVerification = Invoke-VerifyReleaseScript `
             -ScriptPath $resolvedVerifyScript `
             -CandidateApk $resolvedApkFullPath `
             -VersionName $Version `
@@ -656,6 +663,10 @@ try {
             -TrustedCert $TrustedCertSha256 `
             -CommitSha $resolvedBuildSha `
             -AliasFiles @($versionedPath, $fixedPath, $aliasPath)
+
+        if ($stagedVerification.ApkSha256 -cne $expectedApkSha256) {
+            throw 'Candidate APK changed while staging aliases.'
+        }
 
         # Generate checksums.sha256
         $checksumLines = @(
@@ -723,17 +734,7 @@ try {
         # DraftOnly mode
         Assert-RemoteTagMatchesCommit -GitExecutable $GitPath -RepositoryRoot $resolvedRepoRoot -Tag $tagName -ExpectedSha $resolvedBuildSha
 
-        $listBeforeRes = Invoke-ExternalCommand -Executable $GhPath -Arguments @('api', "repos/$Repo/releases?per_page=100")
-        if ($listBeforeRes.ExitCode -ne 0) {
-            throw "Failed to list existing GitHub releases (exit $($listBeforeRes.ExitCode)): $($listBeforeRes.Stderr)"
-        }
-        $existingReleases = @(
-            if (-not [string]::IsNullOrWhiteSpace($listBeforeRes.Stdout)) {
-                $parsed = $listBeforeRes.Stdout | ConvertFrom-Json
-                if ($null -ne $parsed) { $parsed }
-            }
-        )
-        $conflicting = @($existingReleases | Where-Object { [string]$_.tag_name -ceq $tagName })
+        $conflicting = @(Get-TagReleases -Tag $tagName)
         if ($conflicting.Count -gt 0) {
             $firstConflict = $conflicting[0]
             $kind = if ([bool]$firstConflict.draft) { 'draft' } else { 'published release' }
@@ -753,19 +754,9 @@ try {
             throw "gh release create failed (exit $($createRes.ExitCode)): $($createRes.Stderr)"
         }
 
-        $listAfterRes = Invoke-ExternalCommand -Executable $GhPath -Arguments @('api', "repos/$Repo/releases?per_page=100")
-        if ($listAfterRes.ExitCode -ne 0) {
-            throw "Failed to re-query GitHub releases after draft creation (exit $($listAfterRes.ExitCode)): $($listAfterRes.Stderr)"
-        }
-        $releasesAfter = @(
-            if (-not [string]::IsNullOrWhiteSpace($listAfterRes.Stdout)) {
-                $parsed = $listAfterRes.Stdout | ConvertFrom-Json
-                if ($null -ne $parsed) { $parsed }
-            }
-        )
-        $matchingDrafts = @($releasesAfter | Where-Object { [string]$_.tag_name -ceq $tagName -and [bool]$_.draft })
-        if ($matchingDrafts.Count -ne 1) {
-            throw "Expected exactly 1 draft release for tag '$tagName' after creation, found $($matchingDrafts.Count)."
+        $matchingDrafts = @(Get-TagReleases -Tag $tagName)
+        if ($matchingDrafts.Count -ne 1 -or -not [bool]$matchingDrafts[0].draft) {
+            throw "Expected one unambiguous draft for '$tagName' after creation. Inspect GitHub before retrying."
         }
 
         $createdDraft = $matchingDrafts[0]
@@ -811,24 +802,9 @@ try {
         throw "Release ID '$ReleaseId' for tag '$tagName' is already published (draft=false). Refusing duplicate publish."
     }
 
-    $allRelRes = Invoke-ExternalCommand -Executable $GhPath -Arguments @('api', "repos/$Repo/releases?per_page=100")
-    if ($allRelRes.ExitCode -ne 0) {
-        throw "Failed to list releases before publish (exit $($allRelRes.ExitCode)): $($allRelRes.Stderr)"
-    }
-    $allReleases = @(
-        if (-not [string]::IsNullOrWhiteSpace($allRelRes.Stdout)) {
-            $parsed = $allRelRes.Stdout | ConvertFrom-Json
-            if ($null -ne $parsed) { $parsed }
-        }
-    )
-    $otherSameTagReleases = @(
-        $allReleases | Where-Object {
-            [string]$_.tag_name -ceq $tagName -and ([string]$_.id -cne $ReleaseId)
-        }
-    )
-    if ($otherSameTagReleases.Count -gt 0) {
-        $otherKind = if ([bool]$otherSameTagReleases[0].draft) { 'draft' } else { 'published release' }
-        throw "Another GitHub $otherKind already exists for tag '$tagName' (id=$($otherSameTagReleases[0].id)). Refusing ambiguous publish."
+    $sameTag = @(Get-TagReleases -Tag $tagName)
+    if ($sameTag.Count -ne 1 -or [string]$sameTag[0].id -cne $ReleaseId -or -not [bool]$sameTag[0].draft) {
+        throw "Release '$ReleaseId' is not the only draft or release for '$tagName'. Refusing ambiguous publish."
     }
 
     # Pre-publish asset verification
@@ -842,13 +818,11 @@ try {
         -Repository $Repo
 
     $editRes = Invoke-ExternalCommand -Executable $GhPath -Arguments @(
-        'release', 'edit', $tagName,
-        '--repo', $Repo,
-        '--draft=false',
-        '--latest'
+        'api', "repos/$Repo/releases/$ReleaseId", '--method', 'PATCH',
+        '--field', 'draft=false', '--raw-field', 'make_latest=true'
     )
     if ($editRes.ExitCode -ne 0) {
-        throw "gh release edit failed while publishing '$tagName' (exit $($editRes.ExitCode)): $($editRes.Stderr)"
+        throw "Publish result uncertain for release ID '$ReleaseId' (exit $($editRes.ExitCode)). Inspect the draft and latest release before retrying. $($editRes.Stderr)"
     }
 
     # Post-publish verification
@@ -857,8 +831,8 @@ try {
         throw "Failed to verify published release '$ReleaseId' (exit $($publishedRes.ExitCode)): $($publishedRes.Stderr)"
     }
     $publishedRelease = $publishedRes.Stdout | ConvertFrom-Json
-    if ([bool]$publishedRelease.draft) {
-        throw "Release '$ReleaseId' is still marked as draft after publish."
+    if ([string]$publishedRelease.id -cne $ReleaseId -or [bool]$publishedRelease.draft) {
+        throw "Release '$ReleaseId' could not be confirmed as published."
     }
     if ([string]$publishedRelease.tag_name -cne $tagName) {
         throw "Published release tag mismatch: expected '$tagName', got '$($publishedRelease.tag_name)'."

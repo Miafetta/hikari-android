@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="sharedpref" path="hikari_connection.xml" />
+    <exclude domain="sharedpref" path="hikari_connection.xml.bak" />
+    <exclude domain="sharedpref" path="hikari_settings.xml" />
+    <exclude domain="sharedpref" path="hikari_settings.xml.bak" />
 </full-backup-content>

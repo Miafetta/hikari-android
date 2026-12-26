@@ -64,7 +64,16 @@ class StatusSyncService : Service() {
 
         if (running.compareAndSet(false, true)) {
             val generation = syncGeneration.incrementAndGet()
-            executor.execute { runSyncLoop(generation) }
+            executor.execute {
+                try {
+                    runSyncLoop(generation)
+                } finally {
+                    if (syncGeneration.get() == generation) {
+                        running.set(false)
+                        stopSelf()
+                    }
+                }
+            }
         }
 
         return START_STICKY
@@ -115,10 +124,7 @@ class StatusSyncService : Service() {
             }
             activeToken.compareAndSet(token, null)
 
-            if (!isGenerationActive(generation) ||
-                token.isCancelled ||
-                result.category == UploadFailureCategory.CANCELLED
-            ) {
+            if (!isGenerationActive(generation) || token.isCancelled) {
                 break
             }
 

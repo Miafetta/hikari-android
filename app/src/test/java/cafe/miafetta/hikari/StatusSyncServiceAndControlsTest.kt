@@ -14,7 +14,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import androidx.work.testing.SynchronousExecutor
+import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.WorkManagerTestInitHelper
 import okhttp3.Call
 import okhttp3.EventListener
@@ -33,7 +33,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowPowerManager
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -42,6 +45,7 @@ class StatusSyncServiceAndControlsTest {
 
     private lateinit var context: Context
     private val servers = mutableListOf<MockWebServer>()
+    private val workerExecutor = Executors.newSingleThreadExecutor()
 
     @Before
     fun setUp() {
@@ -49,16 +53,21 @@ class StatusSyncServiceAndControlsTest {
         AppSettings.resetForTesting(context)
 
         val config = Configuration.Builder()
-            .setExecutor(SynchronousExecutor())
+            .setExecutor(workerExecutor)
             .build()
         WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
     }
 
     @After
     fun tearDown() {
-        runCatching {
-            WorkManager.getInstance(context).cancelAllWork().result.get(2, TimeUnit.SECONDS)
-        }
+        val manager = WorkManager.getInstance(context) as WorkManagerImpl
+        manager.cancelAllWork().result.get(2, TimeUnit.SECONDS)
+        workerExecutor.shutdownNow()
+        workerExecutor.awaitTermination(3, TimeUnit.SECONDS)
+        // Work 2.8.1 has no closeWorkDatabase helper and keeps Room off the compile classpath.
+        val database: Any = manager.workDatabase
+        database.javaClass.getMethod("close").invoke(database)
+        WorkManagerImpl.setDelegate(null)
         servers.forEach { server ->
             runCatching { server.shutdown() }
         }
@@ -182,6 +191,32 @@ class StatusSyncServiceAndControlsTest {
     }
 
     @Test
+    fun syncService_callTimeout_doesNotStopNextCycle() {
+        val server = startServer()
+        server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS))
+        server.enqueue(MockResponse().setResponseCode(200))
+        AppSettings.saveConnection(context, server.url("/").toString(), "")
+        AppSettings.saveUploadInterval(context, 1)
+        ShizukuShell.statusProvider = { ShizukuStatus.AUTHORIZED }
+        ShizukuShell.commandExecutor = { _, _, _ -> "ok" }
+        val cycles = AtomicInteger()
+        DeviceStatusCollector.collectOverride = { _, _ ->
+            if (cycles.incrementAndGet() == 1) ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
+            sampleSnapshot()
+        }
+        StatusUploader.clientOverride = OkHttpClient.Builder()
+            .callTimeout(500, TimeUnit.MILLISECONDS).build()
+        val controller = Robolectric.buildService(StatusSyncService::class.java).create()
+        try {
+            controller.get().onStartCommand(Intent(StatusSyncService.ACTION_START), 0, 1)
+            awaitCondition { server.requestCount == 2 }
+            assertTrue(StatusSyncService.isRunning())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun syncService_nullIntentRestart_stopsImmediatelyWhenAutoSyncDisabled() {
         AppSettings.setAutoSyncEnabled(context, false)
         ShizukuShell.statusProvider = { ShizukuStatus.AUTHORIZED }
@@ -243,6 +278,31 @@ class StatusSyncServiceAndControlsTest {
             assertTrue(StatusSyncService.isRunning())
             assertTrue(AppSettings.isAutoSyncEnabled(context))
             assertEquals(0, shellCalls.get())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun firstRunningWorker_isNotShownAsSecondAttempt() {
+        val server = startServer()
+        server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS))
+        ShizukuShell.statusProvider = { ShizukuStatus.AUTHORIZED }
+        DeviceStatusCollector.collectOverride = { _, _ -> sampleSnapshot() }
+        AppSettings.saveConnection(context, server.url("/").toString(), "")
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val status = activity.findViewById<TextView>(R.id.tvManualUploadStatus)
+            activity.findViewById<Button>(R.id.btnUploadNow).performClick()
+            val work = WorkManager.getInstance(context)
+                .getWorkInfosForUniqueWork(StatusWorker.UPLOAD_NOW_WORK_NAME).get().single()
+            WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(work.id)
+            awaitCondition {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                server.requestCount == 1 && status.text == activity.getString(R.string.manual_upload_status_running)
+            }
+            awaitCondition { manualUploadState() == WorkInfo.State.SUCCEEDED }
         } finally {
             controller.pause().stop().destroy()
         }

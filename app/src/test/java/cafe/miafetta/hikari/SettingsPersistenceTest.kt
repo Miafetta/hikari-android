@@ -39,16 +39,7 @@ class SettingsPersistenceTest {
 
     @Test
     fun privateModeToggle_persistsImmediatelyEvenWhenServerUrlIsInvalid() {
-        AppSettings.save(
-            context = context,
-            serverUrl = SERVER_A,
-            uploadToken = TOKEN_A,
-            uploadIntervalMinutes = AppSettings.DEFAULT_UPLOAD_INTERVAL_MINUTES,
-            displayDelayMinutes = AppSettings.DEFAULT_DISPLAY_DELAY_MINUTES,
-            privateMode = false,
-            foregroundFilterMode = AppSettings.FOREGROUND_FILTER_NONE,
-            foregroundFilterPackages = emptySet()
-        )
+        AppSettings.saveConnection(context, SERVER_A, TOKEN_A)
 
         val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
         try {
@@ -97,16 +88,7 @@ class SettingsPersistenceTest {
 
     @Test
     fun typingNewServerUrl_doesNotImmediatelyPairWithOldTokenBeforeExplicitSave() {
-        AppSettings.save(
-            context = context,
-            serverUrl = SERVER_A,
-            uploadToken = TOKEN_A,
-            uploadIntervalMinutes = AppSettings.DEFAULT_UPLOAD_INTERVAL_MINUTES,
-            displayDelayMinutes = AppSettings.DEFAULT_DISPLAY_DELAY_MINUTES,
-            privateMode = false,
-            foregroundFilterMode = AppSettings.FOREGROUND_FILTER_NONE,
-            foregroundFilterPackages = emptySet()
-        )
+        AppSettings.saveConnection(context, SERVER_A, TOKEN_A)
 
         val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
         try {
@@ -385,16 +367,8 @@ class SettingsPersistenceTest {
 
     @Test
     fun configurationChange_preservesDraftsWithoutOverwritingSavedSettings() {
-        AppSettings.save(
-            context = context,
-            serverUrl = SERVER_A,
-            uploadToken = TOKEN_A,
-            uploadIntervalMinutes = 15L,
-            displayDelayMinutes = 2L,
-            privateMode = false,
-            foregroundFilterMode = AppSettings.FOREGROUND_FILTER_NONE,
-            foregroundFilterPackages = emptySet()
-        )
+        AppSettings.saveConnection(context, SERVER_A, TOKEN_A)
+        AppSettings.saveDisplayDelay(context, 2L)
 
         val outState = Bundle()
         val firstController = Robolectric.buildActivity(SettingsActivity::class.java).setup()

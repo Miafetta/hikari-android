@@ -1,6 +1,8 @@
 package cafe.miafetta.hikari
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.util.Base64
 import android.widget.Button
 import android.widget.TextView
@@ -175,7 +177,7 @@ class TokenStorageMigrationTest {
     fun keystoreUnavailableDuringSaveConnection_preservesTokenWithoutDataLoss() {
         AppSettings.tokenCipher = FailingTokenCipher()
 
-        val saved = AppSettings.saveConnection(context, SERVER_A, "saved-fallback-token")
+        val saved = checkNotNull(AppSettings.saveConnection(context, SERVER_A, "saved-fallback-token"))
         assertEquals(SERVER_A, saved.serverUrl)
         assertEquals("saved-fallback-token", saved.uploadToken)
         assertEquals(TokenStatus.LEGACY_PLAINTEXT, saved.tokenStatus)
@@ -189,12 +191,85 @@ class TokenStorageMigrationTest {
     }
 
     @Test
+    fun failedConnectionCommit_neverClearsLegacyOrPublishesUncommittedState() {
+        AppSettings.tokenCipher = InMemoryAesGcmTokenCipher()
+        val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        legacy.edit().putString("server_url", SERVER_A).putString("upload_token", "original").commit()
+        val failing = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val prefs = super.getSharedPreferences(name, mode)
+                if (name != AppSettings.CONNECTION_PREFS_NAME) return prefs
+                return object : SharedPreferences by prefs {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = prefs.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun commit(): Boolean {
+                                // Android updates the in-memory map even if the disk write fails.
+                                editor.apply()
+                                return false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        repeat(2) {
+            assertEquals(TokenStatus.UNREADABLE, AppSettings.snapshot(failing).tokenStatus)
+            assertEquals("original", legacy.getString("upload_token", null))
+        }
+        val recovered = AppSettings.snapshot(context)
+        assertEquals("original", recovered.uploadToken)
+        assertFalse(legacy.contains("upload_token"))
+        assertNull(AppSettings.saveConnection(failing, SERVER_B, "replacement"))
+        assertEquals(recovered, AppSettings.snapshot(context))
+    }
+
+    @Test
+    fun connectionVersion_isStoredWithCredentialsAndOnlyOrdinarySettingsAreRestored() {
+        AppSettings.tokenCipher = InMemoryAesGcmTokenCipher()
+        val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        legacy.edit().putBoolean("private_mode", true).putLong("upload_interval_minutes", 42)
+            .putString("server_url", SERVER_A).putString("upload_token", "original").commit()
+        val original = AppSettings.snapshot(context)
+        AppSettings.saveConnection(context, SERVER_B, "replacement")
+        val changed = AppSettings.snapshot(context)
+        assertEquals(original.connectionVersion + 1, changed.connectionVersion)
+        val conn = context.getSharedPreferences(AppSettings.CONNECTION_PREFS_NAME, Context.MODE_PRIVATE)
+        assertEquals(changed.connectionVersion, conn.getLong("connection_version", -1))
+        val ordinary = context.getSharedPreferences("hikari_preferences", Context.MODE_PRIVATE)
+        assertTrue(ordinary.getBoolean("private_mode", false))
+        assertFalse(ordinary.contains("server_url") || ordinary.contains("upload_token"))
+        legacy.edit().clear().commit()
+        assertEquals(changed, AppSettings.snapshot(context))
+        conn.edit().clear().commit()
+        val restored = AppSettings.snapshot(context)
+        assertEquals("", restored.serverUrl)
+        assertEquals(TokenStatus.EMPTY, restored.tokenStatus)
+        assertTrue(restored.privateMode)
+        assertEquals(42L, restored.uploadIntervalMinutes)
+    }
+
+    @Test
+    fun missingConfiguredFlag_neverConvertsStoredTokenToAnonymous() {
+        AppSettings.tokenCipher = InMemoryAesGcmTokenCipher()
+        AppSettings.saveConnection(context, SERVER_A, "original")
+        context.getSharedPreferences(AppSettings.CONNECTION_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove(AppSettings.KEY_TOKEN_CONFIGURED).commit()
+        assertEquals(TokenStatus.UNREADABLE, AppSettings.snapshot(context).tokenStatus)
+    }
+
+    @Test
     fun interruptedAndRepeatedMigration_isIdempotentAndPreservesNewConnection() {
         AppSettings.tokenCipher = InMemoryAesGcmTokenCipher()
         AppSettings.saveConnection(context, SERVER_B, "new-token")
 
+        // An earlier build committed the new connection but kept its version in the legacy file.
+        context.getSharedPreferences(AppSettings.CONNECTION_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove("connection_version").commit()
         val legacyPrefs = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
         legacyPrefs.edit()
+            .putLong("connection_version", 7L)
             .putString("server_url", SERVER_A)
             .putString("upload_token", "stale-legacy-token")
             .commit()
@@ -203,6 +278,7 @@ class TokenStorageMigrationTest {
         val secondRead = AppSettings.snapshot(context)
 
         assertEquals(SERVER_B, firstRead.serverUrl)
+        assertEquals(7L, firstRead.connectionVersion)
         assertEquals("new-token", firstRead.uploadToken)
         assertEquals(TokenStatus.READY, firstRead.tokenStatus)
         assertEquals(firstRead, secondRead)
@@ -331,7 +407,7 @@ class TokenStorageMigrationTest {
     }
 
     @Test
-    fun backupAndDataExtractionRulesXml_excludeConnectionPrefsOnly() {
+    fun backupRules_excludeLegacyAndConnectionFilesIncludingInterruptedWrites() {
         val cloudExcludes = mutableListOf<Pair<String?, String?>>()
         val transferExcludes = mutableListOf<Pair<String?, String?>>()
         context.resources.getXml(R.xml.data_extraction_rules).use { parser ->
@@ -359,11 +435,6 @@ class TokenStorageMigrationTest {
             }
         }
 
-        assertTrue(("sharedpref" to "hikari_connection.xml") in cloudExcludes)
-        assertFalse(("sharedpref" to "hikari_settings.xml") in cloudExcludes)
-        assertTrue(("sharedpref" to "hikari_connection.xml") in transferExcludes)
-        assertFalse(("sharedpref" to "hikari_settings.xml") in transferExcludes)
-
         val backupExcludes = mutableListOf<Pair<String?, String?>>()
         context.resources.getXml(R.xml.backup_rules).use { parser ->
             var event = parser.eventType
@@ -378,8 +449,13 @@ class TokenStorageMigrationTest {
             }
         }
 
-        assertTrue(("sharedpref" to "hikari_connection.xml") in backupExcludes)
-        assertFalse(("sharedpref" to "hikari_settings.xml") in backupExcludes)
+        for (rules in listOf(cloudExcludes, transferExcludes, backupExcludes)) {
+            for (file in listOf("hikari_connection.xml", "hikari_settings.xml")) {
+                assertTrue(("sharedpref" to file) in rules)
+                assertTrue(("sharedpref" to "$file.bak") in rules)
+            }
+            assertFalse(("sharedpref" to "hikari_preferences.xml") in rules)
+        }
     }
 
     private fun startServer(): MockWebServer {

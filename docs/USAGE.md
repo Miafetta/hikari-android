@@ -14,7 +14,7 @@
 3. Under **Connection & authentication**:
    - Enter the full **Server API URL** (`http://` or `https://`; HTTPS is recommended; plain `http://` displays a cleartext transmission warning in Settings). Blank is allowed to clear the saved URL, though uploads require a valid URL.
    - Enter an **Upload token** (Bearer token) according to your server setup. The client allows leaving the token blank, but a valid token is required if the server enforces authentication (for example, `auth.require_upload_token: true` in Hikari API's default config).
-   - Tap **Save connection** (保存连接配置) to persist the URL and token atomically together. Typing into either field updates draft validation and status only—it never auto-saves a half-typed URL or pairs a new server URL with an old token.
+   - Review both fields before tapping **Save connection** (保存连接配置). When switching servers, replace or clear the previous token as appropriate. Saving commits the URL and the token shown in the form together. If saving fails, the draft remains available for another attempt.
 4. Under **Upload policy**, set:
    - **Upload interval (minutes)**: integer between `1` and `10080` (default `15`). Validates and saves independently on change; invalid input shows an inline error and keeps the previous valid saved value.
    - **Display delay (minutes)**: integer between `0` and `10080` (default `0`). Validates and saves independently on change. As noted by its helper text, this setting **only appends a local label beside the home preview refresh timestamp**; it does **not** delay raw status uploads and is never sent to the server.
@@ -35,10 +35,10 @@ When opening the app picker to manage foreground filter packages, Hikari loads i
   - Uses sequence/cancellation guards so an older overlapping refresh or mid-flight collection can never overwrite newer preview data or stricter privacy settings.
 - **Manual upload ("Upload now")**:
   - Requires Shizuku authorization, a valid non-blank server URL, and a readable upload token (if configured).
-  - Enqueues a unique `WorkManager` job (`PhoneStatusUploadNow`, `ExistingWorkPolicy.REPLACE`) with `NetworkType.CONNECTED`, exponential backoff (`30s` initial), and the enqueued `connectionVersion`.
+  - Enqueues a unique `WorkManager` job (`PhoneStatusUploadNow`, `ExistingWorkPolicy.REPLACE`) with `NetworkType.CONNECTED`, exponential backoff (`30s` initial), and the enqueued `connectionVersion`. If that version is missing or no longer matches, the job ends without uploading. Confirm the destination and tap **Upload now** again.
   - The sync card displays live manual upload state (queued, running, retrying `X/3`, succeeded with timestamp, failed with readable reason, or cancelled) and exposes **Cancel manual upload** while active. Cancelling manual upload does **not** stop automatic sync and cannot recall requests already transmitted.
 - **Automatic sync**:
-  - Runs in `StatusSyncService`, completely decoupled from `PhoneStatusUploadNow`. Stopping automatic sync cancels any in-flight automatic upload immediately, but does **not** cancel queued manual uploads.
+  - Runs in `StatusSyncService`, completely decoupled from `PhoneStatusUploadNow`. Stopping automatic sync cancels any in-flight automatic upload immediately, but does **not** cancel queued manual uploads. A network timeout reports a failed cycle. The service continues on its normal schedule.
 
 Both manual uploads and automatic sync collect fresh state via `DeviceStatusCollector.collect(settings, cancellationToken)` (except when private mode is enabled, which skips all 6 shell commands) and send un-summarized, un-truncated values.
 
@@ -106,16 +106,16 @@ Transport and retry rules:
 - **Redirects disabled**: OkHttp is configured with `followRedirects(false)`, `followSslRedirects(false)`, and `retryOnConnectionFailure(false)` with explicit timeouts (`15s` connect/write, `20s` read, `30s` call). Any `3xx` response fails immediately as non-retryable without forwarding payloads to another host or downgrading HTTPS to HTTP.
 - **HTTP & error classification**:
   - `2xx`: success.
-  - `408`, `429`, `5xx`, socket/network I/O errors: retryable (manual `StatusWorker` uses bounded exponential backoff up to 3 total attempts: initial attempt + 2 retries).
+  - `408`, `429`, `5xx`, network errors and call timeouts allow up to three manual attempts with exponential backoff. A `503` response with `Retry-After: 0` cannot cause an extra POST within one attempt.
   - `3xx` redirects, `401`/`403` auth errors, other `4xx` client errors, TLS certificate validation failures, invalid configuration, unreadable token, and superseded/cancelled jobs: permanent non-retryable failures.
-- **Pre-send race checks**: Right before sending, `StatusUploader` re-reads an atomic `SettingsSnapshot`. If privacy mode or filters were tightened during collection, the stricter settings are applied before serialization. If `connectionVersion` changed since enqueue or collection started, the stale upload aborts as `SUPERSEDED` without sending.
+- **Changes during upload** — The uploader checks the connection version before and after collection and applies current privacy settings when building the JSON. After connection setup, a final check rejects changes to the destination, token, privacy settings or Shizuku authorization before sending headers. Changes cannot recall data already sent.
 - **Plain HTTP warning**: Trusted-LAN `http://` remains supported, and Settings warns when an `http://` URL is entered or saved; HTTPS is recommended for untrusted networks.
 
 ## Local Credential Storage and Backup Exclusion
 
-- Non-sensitive settings (interval, display delay, private mode, foreground filter, sync state, monotonic config versions) remain in app-private `hikari_settings` preferences.
-- Connection URL and upload token are stored in a separate `hikari_connection` preference file excluded from both Android Auto Backup (`<cloud-backup>` / `<full-backup-content>`) and device-to-device transfer (`<device-transfer>`) via `res/xml/data_extraction_rules.xml` and `res/xml/backup_rules.xml`.
-- Upgrading from `v2.0.2` migrates legacy `server_url` and `upload_token` keys idempotently from `hikari_settings` into `hikari_connection` and removes them from `hikari_settings`.
+- `hikari_preferences` holds the interval, display delay, private mode, foreground filter, sync preference and ordinary settings counters. These preferences are eligible for backup.
+- The URL, token state and connection version are saved together in `hikari_connection`. Cloud backup and device transfer exclude `hikari_connection.xml`, `hikari_settings.xml` and both `.bak` files, including during migration.
+- On upgrade from `v2.0.2`, Hikari copies only known ordinary settings to `hikari_preferences`. It removes the old URL and token from `hikari_settings` after the connection commit succeeds. A failed migration blocks uploads and preserves the original credentials for another attempt.
 - Non-blank upload tokens are encrypted with Android Keystore AES-256-GCM (`v1:<iv>:<ciphertext>`) after a round-trip verify check. If Keystore is unavailable on a device, Hikari falls back to `hikari_connection` private storage (still backup-excluded) and automatically upgrades to Keystore encryption once available.
 - **Fail-closed protection**: If a previously configured token cannot be decrypted (e.g., Keystore key invalidated or ciphertext corrupted), `tokenStatus` becomes `UNREADABLE`. Both `StatusUploader` and `MainActivity` block uploads rather than downgrading to anonymous requests, and Settings highlights the token field so you can save a replacement token or explicitly save a blank token to clear it.
 

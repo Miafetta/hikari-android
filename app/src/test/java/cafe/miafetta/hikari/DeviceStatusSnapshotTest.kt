@@ -264,16 +264,8 @@ class DeviceStatusSnapshotTest {
         foregroundFilterMode: String = AppSettings.FOREGROUND_FILTER_NONE,
         foregroundFilterPackages: Set<String> = emptySet()
     ) {
-        AppSettings.save(
-            context = context,
-            serverUrl = AppSettings.DEFAULT_SERVER_URL,
-            uploadToken = AppSettings.DEFAULT_UPLOAD_TOKEN,
-            uploadIntervalMinutes = AppSettings.DEFAULT_UPLOAD_INTERVAL_MINUTES,
-            displayDelayMinutes = AppSettings.DEFAULT_DISPLAY_DELAY_MINUTES,
-            privateMode = privateMode,
-            foregroundFilterMode = foregroundFilterMode,
-            foregroundFilterPackages = foregroundFilterPackages
-        )
+        AppSettings.savePrivateMode(context, privateMode)
+        AppSettings.saveForegroundFilter(context, foregroundFilterMode, foregroundFilterPackages)
     }
 
     private fun createSnapshot(windowRaw: String): DeviceStatusSnapshot {

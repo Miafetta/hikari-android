@@ -122,6 +122,7 @@ class StatusUploaderAndWorkerTest {
         val executor = Executors.newSingleThreadExecutor()
         try {
             val worker = TestWorkerBuilder<StatusWorker>(context, executor)
+                .setInputData(currentConnection())
                 .setRunAttemptCount(3)
                 .build()
 
@@ -130,10 +131,7 @@ class StatusUploaderAndWorkerTest {
                 "Expected permanent Failure after max retries, but got: $workResult",
                 workResult is ListenableWorker.Result.Failure
             )
-            assertEquals(
-                UploadFailureCategory.SERVER_ERROR.name,
-                workResult.outputData.getString(StatusWorker.KEY_RESULT_CATEGORY)
-            )
+            assertEquals(0, server.requestCount)
         } finally {
             executor.shutdownNow()
         }
@@ -269,6 +267,62 @@ class StatusUploaderAndWorkerTest {
     }
 
     @Test
+    fun callTimeout_retriesButNeverReplaysPostWithinOneAttempt() {
+        val server = startServer()
+        server.enqueue(MockResponse().setResponseCode(503).addHeader("Retry-After", "0"))
+        server.enqueue(MockResponse().setResponseCode(200).setHeadersDelay(2, TimeUnit.SECONDS))
+        AppSettings.saveConnection(context, server.url("/").toString(), "test-token")
+        ShizukuShell.statusProvider = { ShizukuStatus.AUTHORIZED }
+        DeviceStatusCollector.collectOverride = { _, _ -> sampleSnapshot() }
+        StatusUploader.clientOverride = OkHttpClient.Builder()
+            .retryOnConnectionFailure(false)
+            .callTimeout(500, TimeUnit.MILLISECONDS)
+            .build()
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            repeat(2) { attempt ->
+                val result = TestWorkerBuilder<StatusWorker>(context, executor)
+                    .setInputData(currentConnection())
+                    .setRunAttemptCount(attempt)
+                    .build().doWork()
+                assertTrue(result is ListenableWorker.Result.Retry)
+                assertEquals(attempt + 1, server.requestCount)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun networkReady_rejectsChangesAfterSerializationBeforeSendingHeaders() {
+        val server = startServer()
+        val other = startServer()
+        val url = server.url("/").toString()
+        ShizukuShell.statusProvider = { ShizukuStatus.AUTHORIZED }
+        DeviceStatusCollector.collectOverride = { _, _ -> sampleSnapshot() }
+        val changes = listOf<() -> Unit>(
+            { AppSettings.saveForegroundFilter(context, AppSettings.FOREGROUND_FILTER_WHITELIST, setOf("allowed.example")) },
+            { AppSettings.saveConnection(context, url, "replacement") },
+            { AppSettings.saveConnection(context, other.url("/").toString(), "other") },
+            { AppSettings.savePrivateMode(context, true) }
+        )
+        for (change in changes) {
+            server.enqueue(MockResponse().setResponseCode(200))
+            AppSettings.saveConnection(context, url, "test-token")
+            StatusUploader.clientOverride = OkHttpClient.Builder()
+                .addNetworkInterceptor { chain ->
+                    change()
+                    chain.proceed(chain.request())
+                }.build()
+            val result = StatusUploader.upload(context)
+            assertEquals(UploadFailureCategory.SUPERSEDED, result.category)
+            assertFalse(result.retryable)
+        }
+        assertEquals(0, server.requestCount)
+        assertEquals(0, other.requestCount)
+    }
+
+    @Test
     fun upload_handlesReadTimeoutAndMidFlightCancellation() {
         val timeoutServer = startServer()
         timeoutServer.enqueue(
@@ -366,7 +420,6 @@ class StatusUploaderAndWorkerTest {
     fun statusWorker_handlesStaleVersion_legacyJobs_retryBounds_andOnStoppedCancellation() {
         val serverA = startServer()
         val serverB = startServer(InetAddress.getByName("127.0.0.1"))
-        serverB.enqueue(MockResponse().setResponseCode(200))
         serverB.enqueue(MockResponse().setResponseCode(500))
         serverB.enqueue(MockResponse().setResponseCode(500))
         serverB.enqueue(MockResponse().setResponseCode(500))
@@ -376,11 +429,11 @@ class StatusUploaderAndWorkerTest {
                 .setHeadersDelay(5, TimeUnit.SECONDS)
         )
 
-        val snapA = AppSettings.saveConnection(
+        val snapA = checkNotNull(AppSettings.saveConnection(
             context,
             serverA.url("/hikari/upload").toString(),
             "token-a"
-        )
+        ))
         AppSettings.saveConnection(
             context,
             serverB.url("/hikari/upload").toString(),
@@ -407,22 +460,27 @@ class StatusUploaderAndWorkerTest {
 
             val legacyWorker = TestWorkerBuilder<StatusWorker>(context, executor).build()
             val legacyResult = legacyWorker.doWork()
-            assertTrue(legacyResult is ListenableWorker.Result.Success)
-            assertEquals(1, serverB.requestCount)
+            assertTrue(legacyResult is ListenableWorker.Result.Failure)
+            assertEquals(UploadFailureCategory.SUPERSEDED.name,
+                legacyResult.outputData.getString(StatusWorker.KEY_RESULT_CATEGORY))
+            assertEquals(0, serverB.requestCount)
 
             val retryAttempt0 = TestWorkerBuilder<StatusWorker>(context, executor)
+                .setInputData(currentConnection())
                 .setRunAttemptCount(0)
                 .build()
                 .doWork()
             assertTrue(retryAttempt0 is ListenableWorker.Result.Retry)
 
             val retryAttempt1 = TestWorkerBuilder<StatusWorker>(context, executor)
+                .setInputData(currentConnection())
                 .setRunAttemptCount(1)
                 .build()
                 .doWork()
             assertTrue(retryAttempt1 is ListenableWorker.Result.Retry)
 
             val finalAttempt2 = TestWorkerBuilder<StatusWorker>(context, executor)
+                .setInputData(currentConnection())
                 .setRunAttemptCount(2)
                 .build()
                 .doWork()
@@ -443,7 +501,8 @@ class StatusUploaderAndWorkerTest {
                 })
                 .build()
 
-            val cancellableWorker = TestWorkerBuilder<StatusWorker>(context, executor).build()
+            val cancellableWorker = TestWorkerBuilder<StatusWorker>(context, executor)
+                .setInputData(currentConnection()).build()
             val workerResultRef = AtomicReference<ListenableWorker.Result?>()
             val doneLatch = CountDownLatch(1)
             val runner = Thread {
@@ -466,6 +525,10 @@ class StatusUploaderAndWorkerTest {
             executor.shutdownNow()
         }
     }
+
+    private fun currentConnection() = workDataOf(
+        StatusWorker.KEY_ENQUEUED_CONNECTION_VERSION to AppSettings.snapshot(context).connectionVersion
+    )
 
     private fun startServer(address: InetAddress? = null): MockWebServer {
         return MockWebServer().also { server ->

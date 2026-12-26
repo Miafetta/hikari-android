@@ -18,7 +18,7 @@ macOS / Linux:
 ./gradlew :app:testDebugUnitTest
 ```
 
-### Test Suites (8 suites, 60 tests)
+### Test Suites (8 suites, 67 tests)
 
 | Test Suite | Tests | Scope |
 | --- | ---: | --- |
@@ -26,10 +26,10 @@ macOS / Linux:
 | `DeviceStatusCollectorTest` | 5 | Private mode skipping all 6 Shizuku shell commands, normal 6-command collection, shared total deadline, cancellation token propagation, `SettingsSnapshot` & end-of-line regex extraction |
 | `SettingsPersistenceTest` | 11 | Independent immediate save for private mode/filter/packages, atomic connection save & invalid URL rejection, blank URL clear, HTTP cleartext warning, interval/delay bounds, dynamic empty-list hints, rotation draft preservation, discard-changes dialog |
 | `MainActivityPreviewTest` | 7 | Immediate sensitive-data purge on Private Mode ON or Shizuku revocation, immediate blacklist update note, first-time Shizuku auto-refresh, out-of-order & mid-flight-private-mode anti-stale races, battery summary / 360-char truncation / delay suffix / omitted-field rendering |
-| `StatusUploaderAndWorkerTest` | 10 | Cross-host & scheme-downgrade redirect blocking (`301`/`302`/`307`/`308`), verbatim custom paths & optional Bearer header, full HTTP status classification, read timeout & mid-flight cancellation, mid-flight private-mode & connection-change races, `StatusWorker` stale `connectionVersion`, legacy jobs, bounded 3-attempt retries, `onStopped()` cancellation |
-| `StatusSyncServiceAndControlsTest` | 5 | `StatusSyncPowerKeeper` 60s cooldown & early cancellation, `StatusSyncService` `ACTION_STOP` cancellation / bounded WakeLock release / anti-zombie notification, `START_STICKY` null-intent disabled guard, `MainActivity` blank-URL guards, decoupling of auto-sync vs manual upload, `runningState` observation |
+| `StatusUploaderAndWorkerTest` | 12 | HTTP cross-host redirects (`301`/`302`/`307`/`308`), paths and Bearer headers, status classification, read and call timeouts, single POST on `503` with `Retry-After: 0`, settings changes during collection and before headers, missing or stale job versions, three-attempt limit and cancellation |
+| `StatusSyncServiceAndControlsTest` | 7 | Power keeper cooldown, cancellation, wake lock and notification cleanup, next cycle after a call timeout, disabled sticky restart, blank URL guards, independent manual and automatic controls and first-attempt display |
 | `AppPickerActivityTest` | 5 | Multi-select & sorted result, rotation preservation of selections and search query, search/system toggle/empty state, uninstalled selected package rendering & removal, load failure dialog dismissal & error state |
-| `TokenStorageMigrationTest` | 9 | Fresh install, legacy `v2.0.2` non-blank/blank migration, Keystore-unavailable fallback & opportunistic auto-upgrade, interrupted/idempotent migration, corrupted ciphertext & rotated-key fail-closed upload blocking + Settings error/recovery (replace or blank clear), `data_extraction_rules.xml` & `backup_rules.xml` parsing |
+| `TokenStorageMigrationTest` | 12 | Fresh install, legacy credentials, unavailable Keystore and later encryption, failed commit and interrupted migration, connection version recovery, inconsistent token metadata, damaged ciphertext, key rotation, explicit recovery, preference restore simulation and XML exclusions including `.bak` files |
 
 ## 2. Build & Android Lint
 
@@ -51,7 +51,7 @@ macOS / Linux:
 
 ## 3. Offline Release Tooling Simulation
 
-The PowerShell 7 release scripts under `tools/` have an offline test harness (`tools/Test-ReleaseTools.ps1`, 11 test cases) that runs exclusively in a temporary directory using local mock `aapt2`, `zipalign`, `apksigner`, `git`, and `gh` handlers without touching real APKs, keystores, git state, or GitHub:
+The 14 offline cases in `tools/Test-ReleaseTools.ps1` use temporary APK fixtures and mock `aapt2`, `zipalign`, `apksigner`, `git` and `gh` commands. They cover build revision mismatches, certificate checks, read-only previews, asset consistency, pagination, duplicate drafts, promotion by ID and interruption after publication. The harness uses no real credentials or GitHub writes.
 
 ```powershell
 pwsh -NoProfile -File tools/Test-ReleaseTools.ps1
@@ -63,7 +63,8 @@ JVM and Robolectric tests cannot verify hardware or OS daemon behavior. Before t
 
 - Real Shizuku daemon startup, binder ping, permission grant/revoke, and status command output under actual OEM ROMs.
 - Hardware-backed `AndroidKeyStore` AES-256-GCM key creation, persistence across app restarts, and recovery behavior if key material is invalidated.
-- In-place upgrade over the previous signed release (`v2.0.2 -> <new version>`) preserving settings and migrating `hikari_settings` credentials cleanly into `hikari_connection`.
+- Upgrade in place from `v2.0.2` and restart the app. Check that ordinary settings survive and the destination and token still match. Restore a backup made by the upgraded app on an isolated test device. Ordinary settings should survive without restoring credentials.
+- Use controlled HTTPS and HTTP test servers with a trusted test certificate to exercise an HTTPS-to-HTTP redirect. Confirm that the HTTP server receives no request. The automated redirect tests use local HTTP servers only.
 - Android 13+ `POST_NOTIFICATIONS` permission flow, foreground service notification stop action, Doze/OEM background keep-alive behavior, and live self-hosted backend interoperability.
 
 ## Data Hygiene

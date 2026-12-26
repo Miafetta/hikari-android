@@ -14,23 +14,23 @@
 
 - **In-place upgrades**: Require the same application ID (`cafe.miafetta.hikari`), a matching trusted signing certificate (verified against the previous official release certificate SHA-256, never self-certified from a candidate build), and a higher `versionCode`. Signing continuity is confirmed for `v2.0` through `v2.0.2`.
 - **`v1.x` packages**: Earlier `com.miafetta.statussyncandroid` and `com.miafetta.statussync` packages use different application IDs and cannot be upgraded in place; migrate configuration manually.
-- **Credential migration**: Upgrading from `v2.0.2` migrates `server_url` and `upload_token` into backup/transfer-excluded `hikari_connection` preferences with Android Keystore AES-256-GCM encryption (failing closed if a configured token becomes unreadable).
+- **Credential migration** — The URL, token state and connection version are committed together in `hikari_connection`. Android backup and transfer exclude that file, the old `hikari_settings` file and their `.bak` copies. Ordinary preferences move to `hikari_preferences`. A failed migration or unreadable configured token blocks uploads.
 - **Backend compatibility**: The Android client preserves the self-hosted JSON payload contract, but live compatibility with specific self-hosted server versions is not verified by offline release tooling—verify backend compatibility before upgrading production setups.
 
 ## Maintainer Release Workflow
 
-Release automation lives in PowerShell 7 scripts under `tools/`:
+Use PowerShell 7 for the scripts under `tools/`. Remote operations require a GitHub CLI version that supports `gh api --paginate --slurp`.
 
-- `tools/Verify-Release.ps1`: Read-only verifier checking `aapt2`/`aapt` metadata & non-debuggable status, `zipalign -c -v 4`, `apksigner verify --verbose --print-certs` against an explicit `-TrustedCertSha256`, and byte/SHA-256 identity across staged alias files. Strictly separates **APK SHA-256**, **Signing Certificate SHA-256**, and **Git Build SHA**.
+- `tools/Verify-Release.ps1` checks the package metadata, release flags, alignment and signature against `-TrustedCertSha256`. The signed APK must contain one `assets/hikari-build-sha.txt` matching the full expected Git commit. The verifier checks the APK hash before and after verification and checks byte identity across all three aliases.
 - `tools/Publish-Release.ps1`: Staged release workflow (`-WhatIf` default read-only dry-run, `-VerifyOnly` local verification & staging, `-DraftOnly` draft creation & asset verification, `-Publish -ReleaseId <id>` explicit promotion). **Never executes `git push`, `git tag`, or `git commit`.**
-- `tools/Test-ReleaseTools.ps1`: Offline simulation test suite (11 mock tests in a temp directory).
+- `tools/Test-ReleaseTools.ps1` runs 14 offline cases in a temporary directory.
 
 ### Step-by-Step Procedure
 
 1. **Prepare release commit**:
    - Bump `versionCode` and `versionName` in `app/build.gradle.kts`.
    - Update `CHANGELOG.md` and user-facing documentation as needed, then commit cleanly.
-2. **Run automated checks and build signed APK**:
+2. **Run automated checks and build the signed APK** from the clean release commit. A dirty checkout or a build from an archive embeds `unverified` and fails verification.
    ```powershell
    .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:lintRelease
    pwsh -NoProfile -File tools/Test-ReleaseTools.ps1
@@ -76,13 +76,13 @@ Release automation lives in PowerShell 7 scripts under `tools/`:
      -ReleaseId <DraftId> `
      -TrustedCertSha256 <trusted-release-cert-sha256>
    ```
-   Verifies that `<DraftId>` is still a draft matching `v<version>`, no other release/draft exists for `v<version>`, all 3 assets match local verified size & SHA-256, promotes with `gh release edit v<version> --repo Miafetta/hikari-android --draft=false --latest`, and verifies `/releases/<DraftId>` and `/releases/latest` post-publish.
+   The script checks the remote tag, scans all release pages for conflicts, and verifies the draft ID and three asset hashes. It promotes only that ID with `PATCH /repos/Miafetta/hikari-android/releases/<DraftId>`, setting `draft` to `false` and `make_latest` to `"true"`. It then checks the release ID, tag, published status, assets and `/releases/latest`.
 
 ### Failure Recovery
 
 - **Failed before Step 5 (`-VerifyOnly` or build error)**: Fix locally, rebuild, and re-run `-VerifyOnly` (no remote state exists).
 - **Failed during Step 6 (`-DraftOnly`)**: Inspect the error; if a partial draft was created on GitHub, review and delete the broken draft on GitHub before re-running `-DraftOnly` (the script refuses to duplicate or overwrite an existing draft).
-- **Failed during Step 7 (`-Publish`)**: Check the target `<DraftId>` on GitHub—if still a draft, fix the cause and re-run `-Publish -ReleaseId <DraftId>`; if already promoted, verify `/releases/latest` and assets directly without re-running `-Publish`.
+- **Interrupted or failed promotion** — Treat the result as uncertain until you inspect `<DraftId>` on GitHub. If already published, check `/releases/latest` and the assets without repeating the request. If the release is still a draft, resolve the cause and verify its ID and assets again before retrying.
 
 ## Repository Release Security Posture (Publicly Observed)
 

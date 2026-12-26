@@ -41,6 +41,8 @@ See the [Testing Guide](TESTING.md) for details on the unit test suites, lint ch
 
 ## Signed Release Builds
 
+Build a release candidate from a clean Git checkout with Git on `PATH`. The release variant embeds the full commit ID in `assets/hikari-build-sha.txt` before APK signing. A dirty checkout or a source archive without `.git` produces `unverified`, which the release verifier rejects. Debug builds omit this asset.
+
 For file-based signing, copy `release-signing.properties.example` to the ignored `release-signing.properties` **only if the local file does not already exist**. Preserve any existing values. Configure the credentials locally before running the release task.
 
 > Note: `app/build.gradle.kts` reads `release-signing.properties` during Gradle's configuration phase whenever that file exists in the project root. To verify debug builds, unit tests, or lint cleanly without loading formal release signing credentials, run in an isolated checkout/copy that omits `release-signing.properties` and `*.jks` (and keep `HIKARI_SIGNING_*` unset).

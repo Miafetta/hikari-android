@@ -2,8 +2,14 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="hikari_connection.xml" />
+        <exclude domain="sharedpref" path="hikari_connection.xml.bak" />
+        <exclude domain="sharedpref" path="hikari_settings.xml" />
+        <exclude domain="sharedpref" path="hikari_settings.xml.bak" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="hikari_connection.xml" />
+        <exclude domain="sharedpref" path="hikari_connection.xml.bak" />
+        <exclude domain="sharedpref" path="hikari_settings.xml" />
+        <exclude domain="sharedpref" path="hikari_settings.xml.bak" />
     </device-transfer>
 </data-extraction-rules>

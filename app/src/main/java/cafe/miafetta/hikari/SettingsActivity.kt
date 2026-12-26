@@ -549,6 +549,11 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         val snapshot = AppSettings.saveConnection(this, draftUrl, draftToken)
+        if (snapshot == null) {
+            tvConnectionStatus.setText(R.string.settings_connection_save_failed)
+            updateConnectionStatusTextColor(isWarning = true)
+            return
+        }
         savedServerUrl = snapshot.serverUrl
         savedUploadToken = snapshot.uploadToken
         savedTokenUnreadable = snapshot.tokenStatus == TokenStatus.UNREADABLE

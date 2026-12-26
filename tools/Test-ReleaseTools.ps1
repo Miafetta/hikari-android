@@ -120,11 +120,25 @@ android {
     $testVersion    = '2.1.0'
     $testVersionCode = 9
 
-    # Create deterministic dummy APK (fictional bytes only)
+    function New-MockApk([string]$Path, [string]$Revision) {
+        $archive = [System.IO.Compression.ZipFile]::Open($Path, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $stream = $archive.CreateEntry('assets/hikari-build-sha.txt').Open()
+            try {
+                $bytes = [System.Text.Encoding]::ASCII.GetBytes($Revision)
+                $stream.Write($bytes, 0, $bytes.Length)
+            } finally {
+                $stream.Dispose()
+            }
+        } finally {
+            $archive.Dispose()
+        }
+    }
+
     $apkDir = Join-Path $tempRoot 'apks'
     New-Item -ItemType Directory -Path $apkDir -Force | Out-Null
     $candidateApk = Join-Path $apkDir 'app-release.apk'
-    [System.IO.File]::WriteAllBytes($candidateApk, [System.Text.Encoding]::UTF8.GetBytes("FAKE_HIKARI_RELEASE_APK_BYTES_V2_1_0"))
+    New-MockApk $candidateApk $buildSha
     $candidateSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidateApk).Hash.ToLowerInvariant()
     $candidateSize = [long](Get-Item -LiteralPath $candidateApk).Length
 
@@ -248,7 +262,13 @@ if (`$state.ghForceFailExitCode -ne 0) {
 if (`$rawArgs.Count -ge 2 -and `$rawArgs[0] -eq 'api') {
     `$endpoint = `$rawArgs[1]
     if (`$endpoint -like 'repos/*/releases?per_page=*') {
-        Write-Output (ConvertTo-Json -InputObject @(`$state.releases) -Depth 10)
+        if (`$rawArgs -notcontains '--paginate' -or `$rawArgs -notcontains '--slurp') { exit 2 }
+        `$pages = [System.Collections.Generic.List[object]]::new()
+        `$items = @(`$state.releases)
+        for (`$offset = 0; `$offset -lt [Math]::Max(1, `$items.Count); `$offset += 100) {
+            `$pages.Add(@(`$items | Select-Object -Skip `$offset -First 100))
+        }
+        Write-Output (ConvertTo-Json -InputObject `$pages -Depth 10)
         exit 0
     }
     if (`$endpoint -like 'repos/*/releases/latest') {
@@ -266,6 +286,17 @@ if (`$rawArgs.Count -ge 2 -and `$rawArgs[0] -eq 'api') {
         if (`$null -eq `$found) {
             [Console]::Error.WriteLine('HTTP 404 Not Found')
             exit 1
+        }
+        if (`$rawArgs -contains 'PATCH') {
+            if (-not `$found.draft -or `$rawArgs -notcontains 'draft=false' -or `$rawArgs -notcontains 'make_latest=true') {
+                exit 3
+            }
+            foreach (`$r in @(`$state.releases)) {
+                `$r.isLatest = ([string]`$r.id -eq `$targetId)
+            }
+            `$found.draft = `$false
+            [System.IO.File]::WriteAllText('$stateFile', (`$state | ConvertTo-Json -Depth 10))
+            if (`$state.interruptAfterPatch) { exit 4 }
         }
         Write-Output (ConvertTo-Json -InputObject `$found -Depth 10)
         exit 0
@@ -313,29 +344,6 @@ if (`$rawArgs.Count -ge 2 -and `$rawArgs[0] -eq 'release' -and `$rawArgs[1] -eq 
     `$state.releases = @(`$state.releases) + @(`$newRel)
     [System.IO.File]::WriteAllText('$stateFile', (`$state | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new(`$false))
     Write-Output `$newRel.html_url
-    exit 0
-}
-
-if (`$rawArgs.Count -ge 2 -and `$rawArgs[0] -eq 'release' -and `$rawArgs[1] -eq 'edit') {
-    `$tag = `$rawArgs[2]
-    `$updated = @()
-    `$matched = `$false
-    foreach (`$r in @(`$state.releases)) {
-        if ([string]`$r.tag_name -eq `$tag -and [bool]`$r.draft) {
-            `$r.draft = `$false
-            `$r.isLatest = (`$rawArgs -contains '--latest')
-            `$matched = `$true
-        } elseif (`$rawArgs -contains '--latest') {
-            `$r.isLatest = `$false
-        }
-        `$updated += `$r
-    }
-    if (-not `$matched) {
-        [Console]::Error.WriteLine("No draft release matched tag `$tag")
-        exit 1
-    }
-    `$state.releases = `$updated
-    [System.IO.File]::WriteAllText('$stateFile', (`$state | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new(`$false))
     exit 0
 }
 
@@ -393,6 +401,7 @@ exit 1
             )
             ghForceFailExitCode = 0
             omitServerDigests   = $false
+            interruptAfterPatch = $false
             nextReleaseId       = 5001
             releases            = @()
         }
@@ -659,11 +668,57 @@ exit 1
 
         $ghCalls = [System.IO.File]::ReadAllText($ghLogFile, [System.Text.Encoding]::UTF8)
         Assert-True ($ghCalls -match 'release \| download \| v2\.1\.0') 'Expected fallback gh release download when server digest omitted'
-        Assert-True ($ghCalls -match 'release \| edit \| v2\.1\.0 \| --repo \| Miafetta/hikari-android \| --draft=false \| --latest') 'Expected gh release edit --draft=false --latest'
+        Assert-True ($ghCalls.Contains('api | repos/Miafetta/hikari-android/releases/5001 | --method | PATCH | --field | draft=false | --raw-field | make_latest=true')) 'Expected an ID-scoped publish'
+        Assert-True (-not $ghCalls.Contains('release | edit')) 'Must not publish by tag'
 
         # Duplicate publish attempt on same ReleaseId must fail (no longer draft!)
         $rDupPub = Invoke-ScriptSubprocess -ScriptPath $publishScript -Arguments ((Get-BasePublishArgs -OutDir $outDir) + @('-Publish', '-ReleaseId', '5001'))
         Assert-True ($rDupPub.ExitCode -ne 0) 'Expected duplicate publish attempt to fail non-zero'
+    }
+
+    Run-TestCase '12. Same-version replacement from another commit is refused even with a fresh timestamp' {
+        Reset-MockState
+        foreach ($revision in @($annotatedTagObjectSha, 'unverified')) {
+            $substitute = Join-Path $apkDir "other-$revision.apk"
+            New-MockApk $substitute $revision
+            $verifyArgs = Get-BaseVerifyArgs
+            $verifyArgs[1] = $substitute
+            $res = Invoke-ScriptSubprocess -ScriptPath $verifyScript -Arguments $verifyArgs
+            Assert-True ($res.ExitCode -ne 0 -and $res.Stderr.Contains('build revision')) 'Unverified build revision must fail'
+        }
+    }
+
+    Run-TestCase '13. A conflicting draft on page two prevents creation' {
+        $releases = @(foreach ($i in 1..100) {
+            [pscustomobject]@{ id = $i; tag_name = "other-$i"; draft = $false }
+        })
+        $releases += [pscustomobject]@{ id = 999; tag_name = "v$testVersion"; draft = $true }
+        Reset-MockState -Overrides @{ releases = $releases }
+        $params = Get-BasePublishArgs -OutDir (Join-Path $tempRoot 't13-out')
+        $res = Invoke-ScriptSubprocess -ScriptPath $publishScript -Arguments ($params + @('-DraftOnly'))
+        Assert-True ($res.ExitCode -ne 0 -and $res.Stderr.Contains('id=999')) 'Expected page-two conflict'
+        Assert-True (-not [IO.File]::ReadAllText($ghLogFile).Contains('release | create')) 'Unexpected create'
+    }
+
+    Run-TestCase '14. A second draft blocks promotion and an interrupted PATCH is never repeated' {
+        Reset-MockState -Overrides @{ interruptAfterPatch = $true }
+        $params = Get-BasePublishArgs -OutDir (Join-Path $tempRoot 't14-out')
+        $draft = Invoke-ScriptSubprocess -ScriptPath $publishScript -Arguments ($params + @('-DraftOnly'))
+        Assert-Equal 0 $draft.ExitCode "Draft setup failed: $($draft.Stderr)"
+        $original = [IO.File]::ReadAllText($stateFile)
+        $state = $original | ConvertFrom-Json
+        $state.releases += [pscustomobject]@{ id = 5002; tag_name = "v$testVersion"; draft = $true }
+        Write-Utf8NoBom $stateFile ($state | ConvertTo-Json -Depth 10)
+        $promote = $params + @('-Publish', '-ReleaseId', '5001')
+        $conflict = Invoke-ScriptSubprocess -ScriptPath $publishScript -Arguments $promote
+        Assert-True ($conflict.ExitCode -ne 0 -and $conflict.Stderr.Contains('ambiguous')) 'Expected same-tag conflict'
+        Assert-True (-not [IO.File]::ReadAllText($ghLogFile).Contains('PATCH')) 'Unexpected publish'
+        Write-Utf8NoBom $stateFile $original
+        $interrupted = Invoke-ScriptSubprocess -ScriptPath $publishScript -Arguments $promote
+        Assert-True ($interrupted.ExitCode -ne 0 -and $interrupted.Stderr.Contains('uncertain')) 'Expected uncertain result'
+        $again = Invoke-ScriptSubprocess -ScriptPath $publishScript -Arguments $promote
+        Assert-True ($again.ExitCode -ne 0 -and $again.Stderr.Contains('already published')) 'Expected refusal after interruption'
+        Assert-Equal 1 ([regex]::Matches([IO.File]::ReadAllText($ghLogFile), 'PATCH').Count) 'Publish attempts'
     }
 
     Write-Output ''

@@ -5,7 +5,8 @@ import androidx.work.ListenableWorker
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -25,6 +26,7 @@ enum class UploadFailureCategory {
     SERVER_ERROR,
     NETWORK_ERROR,
     TLS_ERROR,
+    RETRY_EXHAUSTED,
     CANCELLED,
     SUPERSEDED
 }
@@ -56,6 +58,8 @@ object StatusUploader {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private class SupersededUpload : IOException()
 
     @Volatile
     internal var clientOverride: OkHttpClient? = null
@@ -155,15 +159,38 @@ object StatusUploader {
                 DeviceStatusSnapshot.resolveAppLabel(context, packageName)
             }
 
-            val requestBuilder = Request.Builder()
-                .url(latestSettings.serverUrl)
-                .post(jsonBody.toString().toRequestBody(jsonMediaType))
+            val payload = jsonBody.toString().toByteArray()
+            val body = object : RequestBody() {
+                override fun contentType() = jsonMediaType
+                override fun contentLength() = payload.size.toLong()
+                // OkHttp can otherwise replay a POST on 503 with Retry-After: 0.
+                override fun isOneShot() = true
+                override fun writeTo(sink: BufferedSink) {
+                    sink.write(payload)
+                }
+            }
+            val requestBuilder = Request.Builder().url(latestSettings.serverUrl).post(body)
 
             if (latestSettings.uploadToken.isNotBlank()) {
                 requestBuilder.addHeader("Authorization", "Bearer ${latestSettings.uploadToken}")
             }
 
-            val client = clientOverride ?: defaultClient
+            val client = (clientOverride ?: defaultClient).newBuilder()
+                .addNetworkInterceptor { chain ->
+                    // DNS, connection setup and TLS can outlive the settings used to serialize the body.
+                    val current = AppSettings.snapshot(context)
+                    if (current.connectionVersion != latestSettings.connectionVersion ||
+                        current.privacyVersion != latestSettings.privacyVersion ||
+                        current.tokenStatus == TokenStatus.UNREADABLE ||
+                        current.uploadToken != latestSettings.uploadToken ||
+                        current.serverUrl != latestSettings.serverUrl ||
+                        !ShizukuShell.hasPermission()
+                    ) {
+                        throw SupersededUpload()
+                    }
+                    chain.proceed(chain.request())
+                }
+                .build()
             val call = client.newCall(requestBuilder.build())
             val unregisterCancel = cancellationToken?.onCancel { call.cancel() }
             try {
@@ -175,8 +202,10 @@ object StatusUploader {
                     classifyResponse(response.code)
                 }
             } catch (error: IOException) {
-                if (cancellationToken?.isCancelled == true || call.isCanceled()) {
+                if (cancellationToken?.isCancelled == true) {
                     cancelledResult()
+                } else if (error is SupersededUpload) {
+                    StatusUploadResult(false, false, "配置或授权已变更，已取消本次发送", UploadFailureCategory.SUPERSEDED)
                 } else {
                     classifyException(error)
                 }

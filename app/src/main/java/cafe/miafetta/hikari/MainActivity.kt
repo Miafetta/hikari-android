@@ -279,9 +279,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             WorkInfo.State.RUNNING -> {
-                if (info.runAttemptCount > 0) {
-                    val currentAttempt = (info.runAttemptCount + 1).coerceAtMost(maxAttempts)
-                    getString(R.string.manual_upload_status_retrying, currentAttempt, maxAttempts)
+                if (info.runAttemptCount > 1) {
+                    val currentAttempt = info.runAttemptCount.coerceAtMost(maxAttempts)
+                    getString(R.string.manual_upload_status_retry_running, currentAttempt, maxAttempts)
                 } else {
                     getString(R.string.manual_upload_status_running)
                 }

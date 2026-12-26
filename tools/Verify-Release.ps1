@@ -199,6 +199,7 @@ try {
     if ($apkItem.Name -match '(?i)(debug|unsigned)') {
         throw "Candidate APK filename indicates a debug or unsigned artifact: $($apkItem.Name)"
     }
+    $initialSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $resolvedApk).Hash
 
     $buildToolsDirs = Get-BuildToolsDirs -ExplicitSdkRoot $AndroidSdkRoot
 
@@ -296,9 +297,30 @@ try {
         throw "Signing certificate SHA-256 mismatch: expected '$normalizedTrustedCert', got '$actualCertSha256'"
     }
 
-    # 4. Compute candidate APK byte size and SHA-256
+    # 4. Read the revision covered by the APK signature, independently of the caller's HEAD.
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($resolvedApk)
+    try {
+        $entries = @($archive.Entries | Where-Object FullName -CEQ 'assets/hikari-build-sha.txt')
+        if ($entries.Count -ne 1 -or $entries[0].Length -ne 40) {
+            throw 'Missing, duplicate or unverified APK build revision. Rebuild from a clean Git checkout.'
+        }
+        $reader = [System.IO.StreamReader]::new($entries[0].Open())
+        try {
+            $embeddedSha = $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+        if ($embeddedSha -cne $normalizedBuildSha) {
+            throw 'APK build revision does not match the expected Git commit.'
+        }
+    } finally {
+        $archive.Dispose()
+    }
     $apkSizeBytes = [long]$apkItem.Length
     $apkSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $resolvedApk).Hash.ToLowerInvariant()
+    if ($apkSha256 -ne $initialSha256) {
+        throw 'Candidate APK changed during verification.'
+    }
 
     # 5. Verify optional explicit alias files
     $combinedAliases = [System.Collections.Generic.List[string]]::new()
@@ -362,7 +384,7 @@ try {
         ApkSizeBytes      = $apkSizeBytes
         ApkSha256         = $apkSha256
         SigningCertSha256 = $actualCertSha256
-        BuildSha          = $normalizedBuildSha
+        BuildSha          = $embeddedSha
         VerifiedAliases   = @($verifiedAliases)
     }
 
