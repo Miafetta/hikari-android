@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.3
+
+- Fixed a bug that hid the no-results message when you closed the keyboard, cleared the search and searched again. On small screens with large text, you can scroll to read loading errors and reach the last app.
+- Preserved the search query and selected apps across rotation, and made the foreground app filter easier to use with large text and right-to-left layouts.
+- Saved privacy changes independently of connection drafts. If a privacy change cannot be saved, Hikari hides the preview and pauses uploads until you confirm and save the settings again.
+- Updated the preview when privacy rules change and cleared sensitive values when Shizuku access is lost.
+- Saved the server address and upload token together, excluded connection credentials from backups and added Android Keystore protection for upload tokens.
+- Limited upload retries and prevented queued uploads from using outdated settings.
+
 ## 2.0.2
 
 - Updated the Hikari adaptive launcher icon, themed monochrome layer, and README icon asset to the warm porcelain/coral four-point starlight and corona orbit design (sibling series with Tsuki 2.3.8).
