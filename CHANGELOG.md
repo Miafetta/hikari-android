@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.4
+
+- Restored edge-to-edge scrolling on the home screen, in Settings and in the app picker. Content can scroll behind the gesture bar, while the last item stays within reach above the navigation controls or on-screen keyboard.
+
 ## 2.0.3
 
 - Fixed a bug that hid the no-results message when you closed the keyboard, cleared the search and searched again. On small screens with large text, you can scroll to read loading errors and reach the last app.

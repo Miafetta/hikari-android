@@ -67,8 +67,8 @@ android {
         applicationId = "cafe.miafetta.hikari"
         minSdk = 31
         targetSdk = 36
-        versionCode = 9
-        versionName = "2.0.3"
+        versionCode = 10
+        versionName = "2.0.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
