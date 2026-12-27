@@ -223,7 +223,7 @@ class SettingsActivity : AppCompatActivity() {
                 ?: snapshot.foregroundFilterMode
 
             updateForegroundPackagesText()
-            updateForegroundFilterUi()
+            updateForegroundFilterUi(snapshot)
             updateForegroundFilterSegment(false)
             refreshValidationAndConnectionUi()
         } finally {
@@ -273,7 +273,6 @@ class SettingsActivity : AppCompatActivity() {
                 ?.getStringArrayList(STATE_FOREGROUND_PACKAGES)
                 ?: snapshot.foregroundFilterPackages
             foregroundPackages.addAll(initialPackages)
-            showPrivacySaveState(snapshot)
 
             currentForegroundFilterMode = savedInstanceState
                 ?.getString(STATE_FOREGROUND_FILTER_MODE)
@@ -281,7 +280,7 @@ class SettingsActivity : AppCompatActivity() {
                 ?: snapshot.foregroundFilterMode
 
             updateForegroundPackagesText()
-            updateForegroundFilterUi()
+            showPrivacySaveState(snapshot)
             updateForegroundFilterSegment(false)
             refreshValidationAndConnectionUi()
         } finally {
@@ -479,7 +478,13 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 null
             }
-            tvConnectionStatus.setText(R.string.settings_connection_status_invalid)
+            tvConnectionStatus.setText(
+                if (savedServerUrl.isBlank() || !AppSettings.isValidServerUrl(savedServerUrl)) {
+                    R.string.settings_connection_status_invalid_empty
+                } else {
+                    R.string.settings_connection_status_invalid
+                }
+            )
             updateConnectionStatusTextColor(isWarning = true)
             btnSaveConnection.isEnabled = true
             return
@@ -488,7 +493,13 @@ class SettingsActivity : AppCompatActivity() {
         layoutServerUrl.error = null
         if (savedTokenUnreadable) {
             layoutUploadToken.error = getString(R.string.settings_error_upload_token_unreadable)
-            tvConnectionStatus.setText(R.string.settings_connection_status_token_unreadable)
+            tvConnectionStatus.setText(
+                if (AppSettings.isCleartextHttpUrl(draftUrl)) {
+                    R.string.settings_connection_status_token_unreadable_http
+                } else {
+                    R.string.settings_connection_status_token_unreadable
+                }
+            )
             updateConnectionStatusTextColor(isWarning = true)
             btnSaveConnection.isEnabled = true
             return
@@ -553,15 +564,17 @@ class SettingsActivity : AppCompatActivity() {
         val draftUrl = currentDraftServerUrl()
         val draftToken = currentDraftUploadToken()
         if (!AppSettings.isValidServerUrl(draftUrl)) {
-            layoutServerUrl.error = getString(R.string.settings_error_server_url)
-            tvConnectionStatus.setText(R.string.settings_connection_status_invalid)
-            updateConnectionStatusTextColor(isWarning = true)
+            updateConnectionStatusUi()
+            inputServerUrl.requestFocus()
             return
         }
 
         val snapshot = AppSettings.saveConnection(this, draftUrl, draftToken)
         if (snapshot == null) {
-            tvConnectionStatus.setText(R.string.settings_connection_save_failed)
+            updateConnectionStatusUi()
+            tvConnectionStatus.text = listOf(
+                getString(R.string.settings_connection_save_failed), tvConnectionStatus.text
+            ).joinToString("\n")
             updateConnectionStatusTextColor(isWarning = true)
             return
         }
@@ -626,6 +639,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showPrivacySaveState(snapshot: SettingsSnapshot) {
+        updateForegroundFilterUi(snapshot)
         btnConfirmPrivacy.isVisible = snapshot.privacyPending
         if (snapshot.privacyPending) {
             AppToast.show(this, R.string.privacy_save_pending, android.widget.Toast.LENGTH_LONG)
@@ -646,38 +660,22 @@ class SettingsActivity : AppCompatActivity() {
         foregroundPackages.addAll(normalized)
         showPrivacySaveState(snapshot)
         updateForegroundPackagesText()
-        updateForegroundFilterUi()
     }
 
-    private fun updateForegroundFilterUi() {
-        when (currentForegroundFilterMode) {
-            AppSettings.FOREGROUND_FILTER_BLACKLIST -> {
-                tvForegroundFilterHint.setText(
-                    if (foregroundPackages.isEmpty()) {
-                        R.string.settings_foreground_filter_blacklist_empty_hint
-                    } else {
-                        R.string.settings_foreground_filter_blacklist_hint
-                    }
-                )
-                foregroundPackageControls.visibility = View.VISIBLE
-            }
-
-            AppSettings.FOREGROUND_FILTER_WHITELIST -> {
-                tvForegroundFilterHint.setText(
-                    if (foregroundPackages.isEmpty()) {
-                        R.string.settings_foreground_filter_whitelist_empty_hint
-                    } else {
-                        R.string.settings_foreground_filter_whitelist_hint
-                    }
-                )
-                foregroundPackageControls.visibility = View.VISIBLE
-            }
-
-            else -> {
-                tvForegroundFilterHint.setText(R.string.settings_foreground_filter_none_hint)
-                foregroundPackageControls.visibility = View.GONE
-            }
+    private fun updateForegroundFilterUi(snapshot: SettingsSnapshot) {
+        foregroundPackageControls.isVisible = currentForegroundFilterMode != AppSettings.FOREGROUND_FILTER_NONE
+        val hint = when {
+            snapshot.privacyPending -> R.string.privacy_save_pending
+            snapshot.privateMode -> R.string.settings_foreground_filter_private_hint
+            currentForegroundFilterMode == AppSettings.FOREGROUND_FILTER_BLACKLIST ->
+                if (foregroundPackages.isEmpty()) R.string.settings_foreground_filter_blacklist_empty_hint
+                else R.string.settings_foreground_filter_blacklist_hint
+            currentForegroundFilterMode == AppSettings.FOREGROUND_FILTER_WHITELIST ->
+                if (foregroundPackages.isEmpty()) R.string.settings_foreground_filter_whitelist_empty_hint
+                else R.string.settings_foreground_filter_whitelist_hint
+            else -> R.string.settings_foreground_filter_none_hint
         }
+        tvForegroundFilterHint.setText(hint)
     }
 
     private fun setForegroundFilterMode(mode: String, animated: Boolean) {
@@ -685,7 +683,6 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
         currentForegroundFilterMode = mode
-        updateForegroundFilterUi()
         updateForegroundFilterSegment(animated)
         showPrivacySaveState(AppSettings.saveForegroundFilter(this, currentForegroundFilterMode, foregroundPackages))
     }
@@ -705,11 +702,12 @@ class SettingsActivity : AppCompatActivity() {
             com.google.android.material.R.attr.colorOnPrimaryContainer
         )
         cancelActiveAnimators()
-        listOf(
+        val segments = listOf(
             btnForegroundFilterNone,
             btnForegroundFilterBlacklist,
             btnForegroundFilterWhitelist
-        ).forEachIndexed { index, textView ->
+        )
+        segments.forEachIndexed { index, textView ->
             val isSelectedSegment = index == selectedIndex
             textView.isSelected = isSelectedSegment
             val targetColor = if (isSelectedSegment) activeTextColor else inactiveTextColor
@@ -721,18 +719,17 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         foregroundFilterSegmentControl.post {
-            val availableWidth = foregroundFilterSegmentControl.width -
-                foregroundFilterSegmentControl.paddingLeft -
-                foregroundFilterSegmentControl.paddingRight
-            if (availableWidth <= 0) {
-                return@post
-            }
-            val segmentWidth = availableWidth / 3
+            val selected = segments[selectedIndex]
+            if (selected.width == 0) return@post
             foregroundFilterSegmentIndicator.layoutParams =
                 foregroundFilterSegmentIndicator.layoutParams.apply {
-                    width = segmentWidth
+                    width = selected.width
                 }
-            val targetTranslation = selectedIndex * segmentWidth.toFloat()
+            val targetTranslation = if (foregroundFilterSegmentControl.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+                (selected.right - btnForegroundFilterNone.right).toFloat()
+            } else {
+                selected.left.toFloat()
+            }
             foregroundFilterSegmentIndicator.animate().cancel()
             if (animated) {
                 foregroundFilterSegmentIndicator.animate()

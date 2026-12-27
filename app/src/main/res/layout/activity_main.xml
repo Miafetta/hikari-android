@@ -12,8 +12,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="?attr/colorSurface"
-        android:paddingLeft="22dp"
-        android:paddingRight="22dp">
+        android:paddingStart="22dp"
+        android:paddingEnd="18dp">
 
         <LinearLayout
             android:layout_width="match_parent"

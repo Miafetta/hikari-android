@@ -1,6 +1,7 @@
 package cafe.miafetta.hikari
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -11,13 +12,17 @@ import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.AttributeSet
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
@@ -25,6 +30,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnNextLayout
+import androidx.core.view.forEach
+import androidx.core.view.updatePadding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
@@ -140,22 +148,14 @@ class AppPickerActivity : AppCompatActivity() {
 
     private fun applyContentInsets() {
         val root = findViewById<View>(R.id.appPickerRoot)
-        val topBar = findViewById<View>(R.id.appPickerTopBar)
-        val list = findViewById<ListView>(R.id.listApps)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            topBar.setPadding(
-                topBar.paddingLeft,
+            root.setPadding(
+                root.paddingLeft,
                 systemBars.top,
-                topBar.paddingRight,
-                topBar.paddingBottom
-            )
-            list.setPadding(
-                list.paddingLeft,
-                list.paddingTop,
-                list.paddingRight,
-                16.dp + maxOf(systemBars.bottom, ime.bottom)
+                root.paddingRight,
+                maxOf(systemBars.bottom, ime.bottom)
             )
             insets
         }
@@ -200,7 +200,7 @@ class AppPickerActivity : AppCompatActivity() {
             .filter { it !in installedPackageNames }
             .map { packageName ->
                 AppPackageItem(
-                    label = getString(R.string.settings_app_picker_uninstalled_label, packageName),
+                    label = getString(R.string.settings_app_picker_uninstalled_label),
                     packageName = packageName,
                     icon = null,
                     isSystem = false
@@ -404,9 +404,6 @@ class AppPickerActivity : AppCompatActivity() {
         }
     }
 
-    private val Int.dp: Int
-        get() = (this * resources.displayMetrics.density).toInt()
-
     companion object {
         const val EXTRA_SELECTED_PACKAGES = "selected_packages"
         private const val STATE_SELECTED_PACKAGES = "state_selected_packages"
@@ -425,5 +422,104 @@ class AppPickerActivity : AppCompatActivity() {
             executorFactory = { Executors.newSingleThreadExecutor() }
             installedAppsProvider = null
         }
+    }
+}
+
+internal class AppPickerLayout(context: Context, attrs: AttributeSet) : LinearLayout(context, attrs) {
+    private val header by lazy { findViewById<ScrollView>(R.id.appPickerHeader) }
+    private val content by lazy { header.getChildAt(0) as LinearLayout }
+    private val title by lazy { findViewById<TextView>(R.id.appPickerTitle) }
+    private val input by lazy { findViewById<TextInputEditText>(R.id.inputAppSearch) }
+    private val message by lazy { findViewById<TextView>(R.id.tvEmptyApps) }
+    private val results by lazy { findViewById<ViewGroup>(R.id.appPickerResults) }
+    private val bar by lazy { findViewById<View>(R.id.appPickerTopBar) }
+    private val search by lazy { findViewById<View>(R.id.appPickerSearch).layoutParams as LayoutParams }
+    private val toggle by lazy { findViewById<View>(R.id.switchShowSystemApps) }
+    private val filter by lazy { toggle.layoutParams as LayoutParams }
+    private val inputPadding by lazy { input.paddingBottom }
+    private var compact = false
+    private var barHeight = 0
+    private var topGap = 0
+    private var filterGap = 0
+    private var bottomGap = 0
+
+    override fun onFinishInflate() {
+        super.onFinishInflate()
+        barHeight = bar.layoutParams.height
+        topGap = search.topMargin
+        filterGap = filter.topMargin
+        bottomGap = filter.bottomMargin
+        // The platform's resize animation targets the previous focus bounds.
+        header.isSmoothScrollingEnabled = false
+        // Material uses the clear icon container's measured height even when it is gone.
+        (input.parent as? FrameLayout)?.measureAllChildren = true
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+
+        // Reserve the same space for a list and an empty search, including fallback fonts.
+        if (message.measuredHeight == 0) message.measure(widthMeasureSpec, MeasureSpec.UNSPECIFIED)
+        val viewport = (measuredHeight - paddingTop - paddingBottom).coerceAtLeast(0)
+        val filterHeight = maxOf(toggle.minimumHeight, toggle.measuredHeight)
+        val normalHeight = barHeight + topGap + input.measuredHeight + inputPadding - input.paddingBottom +
+            filterGap + filterHeight + bottomGap
+        val needsCompact = viewport - normalHeight < message.measuredHeight
+        if (needsCompact != compact) {
+            compact = needsCompact
+            setCompactSpacing(compact)
+            title.includeFontPadding = !compact
+            input.updatePadding(bottom = if (compact) 0 else inputPadding)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+
+        val firstLine = message.layout?.getLineBottom(0) ?: message.measuredHeight
+        val room = viewport - firstLine
+        val controls = input.measuredHeight + filterHeight
+        // Extend the existing scroll area only as far as the available height requires.
+        val scrollFilter = compact && room < controls
+        val scrollResults = compact && room < input.measuredHeight
+        val headerHeight = if (compact && !scrollResults && room < bar.measuredHeight + controls) {
+            input.measuredHeight
+        } else {
+            LayoutParams.WRAP_CONTENT
+        }
+        val resultsHeight = if (scrollResults) maxOf(viewport, firstLine) else 0
+        if (header.layoutParams.height != headerHeight || results.layoutParams.height != resultsHeight ||
+            (toggle.parent === content) != scrollFilter
+        ) {
+            place(toggle, scrollFilter)
+            place(results, scrollResults)
+            results.forEach { it.isNestedScrollingEnabled = scrollResults }
+            header.layoutParams.height = headerHeight
+            (results.layoutParams as LayoutParams).apply {
+                this.height = resultsHeight
+                weight = if (scrollResults) 0f else 1f
+            }
+            header.doOnNextLayout {
+                if (input.hasFocus()) header.scrollTo(0, bar.bottom + search.topMargin)
+            }
+            content.forceLayout()
+            header.forceLayout()
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
+    private fun place(view: View, scroll: Boolean) {
+        val target = if (scroll) content else this
+        if (view.parent === target) return
+        val focused = view.findFocus()
+        (view.parent as ViewGroup).removeView(view)
+        if (view === toggle && !scroll) addView(view, 1) else target.addView(view)
+        focused?.requestFocus()
+    }
+
+    private fun setCompactSpacing(compact: Boolean) {
+        bar.layoutParams.height = if (compact) LayoutParams.WRAP_CONTENT else barHeight
+        content.forceLayout()
+        header.forceLayout()
+        search.topMargin = if (compact) 0 else topGap
+        filter.topMargin = if (compact) 0 else filterGap
+        filter.bottomMargin = if (compact) 0 else bottomGap
     }
 }

@@ -12,8 +12,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="?attr/colorSurface"
-        android:paddingLeft="22dp"
-        android:paddingRight="22dp">
+        android:paddingStart="18dp"
+        android:paddingEnd="22dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -24,7 +24,7 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnBack"
                 style="@style/HikariIconButton"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="4dp"
                 android:contentDescription="@string/action_back"
                 app:icon="@drawable/ic_arrow_back_24"
                 app:iconGravity="textStart" />
@@ -313,11 +313,11 @@
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchPrivateMode"
                         android:layout_width="wrap_content"
-                        android:layout_height="40dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
                         android:contentDescription="@string/settings_privacy_section"
                         android:gravity="center"
-                        android:minHeight="40dp"
+                        android:minHeight="48dp"
                         android:text=""
                         app:thumbTint="@color/app_picker_switch_thumb"
                         app:trackTint="@color/app_picker_switch_track" />
@@ -379,7 +379,7 @@
                     <FrameLayout
                         android:id="@+id/foregroundFilterSegmentControl"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
                         android:background="@drawable/foreground_filter_segment_track"
                         android:clipChildren="false"

@@ -21,6 +21,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 class MainActivityPreviewTest {
@@ -182,6 +183,91 @@ class MainActivityPreviewTest {
             val expectedUnavailable = context.getString(R.string.preview_unavailable)
             assertEquals(expectedUnavailable, activity.findViewById<TextView>(R.id.tvLastUpdated).text.toString())
             assertAllPreviewValuesEqual(activity, expectedUnavailable)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun statusAndPreviewFollowPermissionChangesWithoutLeavingHome() {
+        var status = ShizukuStatus.AUTHORIZED
+        ShizukuShell.statusProvider = { status }
+        DeviceStatusCollector.collectOverride = { _, _ -> sampleSnapshot() }
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val card = activity.findViewById<TextView>(R.id.tvStatus)
+            val refresh = activity.findViewById<TextView>(R.id.btnRefresh)
+            fun hasSample() = activity.findViewById<TextView>(R.id.tvModelValue).text.toString() == SAMPLE_MODEL
+            awaitMainCondition { hasSample() }
+            for (id in listOf(R.id.btnRefresh, R.id.btnStart, R.id.btnUploadNow)) {
+                status = ShizukuStatus.UNAVAILABLE
+                activity.findViewById<TextView>(id).performClick()
+                assertEquals(activity.getString(R.string.status_unavailable), card.text)
+                assertAllPreviewValuesEqual(activity, activity.getString(R.string.preview_unavailable))
+                status = ShizukuStatus.NEEDS_PERMISSION
+                activity.findViewById<TextView>(id).performClick()
+                assertEquals(activity.getString(R.string.status_needs_permission), card.text)
+                assertAllPreviewValuesEqual(activity, activity.getString(R.string.preview_waiting))
+                status = ShizukuStatus.AUTHORIZED
+                refresh.performClick()
+                awaitMainCondition { hasSample() }
+                assertEquals(activity.getString(R.string.status_authorized), card.text)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun recoveredPermissionOnSyncActionsOffersRefreshWithoutCollecting() {
+        var status = ShizukuStatus.UNAVAILABLE
+        val collectCalls = AtomicInteger(0)
+        ShizukuShell.statusProvider = { status }
+        DeviceStatusCollector.collectOverride = { _, _ ->
+            collectCalls.incrementAndGet()
+            sampleSnapshot()
+        }
+        assertTrue(AppSettings.snapshot(context).serverUrl.isBlank())
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val card = activity.findViewById<TextView>(R.id.tvStatus)
+            val lastUpdated = activity.findViewById<TextView>(R.id.tvLastUpdated)
+            val ready = activity.getString(R.string.preview_ready)
+            for (id in listOf(R.id.btnStart, R.id.btnUploadNow)) {
+                val button = activity.findViewById<TextView>(id)
+                for (initial in listOf(ShizukuStatus.UNAVAILABLE, ShizukuStatus.NEEDS_PERMISSION)) {
+                    status = initial
+                    button.performClick()
+                    status = ShizukuStatus.AUTHORIZED
+                    button.performClick()
+                    assertEquals(activity.getString(R.string.status_authorized), card.text)
+                    assertEquals(ready, lastUpdated.text)
+                    assertAllPreviewValuesEqual(activity, ready)
+                }
+            }
+            assertEquals(0, collectCalls.get())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun permissionLostDuringCollectionClearsCardAndDiscardsCompletedSnapshot() {
+        val status = AtomicReference(ShizukuStatus.AUTHORIZED)
+        ShizukuShell.statusProvider = { status.get() }
+        DeviceStatusCollector.collectOverride = { _, _ ->
+            status.set(ShizukuStatus.NEEDS_PERMISSION)
+            sampleSnapshot()
+        }
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val card = activity.findViewById<TextView>(R.id.tvStatus)
+            awaitMainCondition { card.text == activity.getString(R.string.status_needs_permission) }
+            assertAllPreviewValuesEqual(activity, activity.getString(R.string.preview_waiting))
+            assertTrue(activity.findViewById<TextView>(R.id.btnRefresh).isEnabled)
         } finally {
             controller.pause().stop().destroy()
         }

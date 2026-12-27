@@ -13,6 +13,7 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -63,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private var previewRequestSeq: Long = 0L
     private var activePreviewToken: UploadCancellationToken? = null
     private var isPreviewLoading: Boolean = false
+    private var showingPermissionHint = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,23 +93,9 @@ class MainActivity : AppCompatActivity() {
         tvLocationValue = findViewById(R.id.tvLocationValue)
 
         updateStatus()
-        setPreviewForUnauthorized(ShizukuShell.status())
 
         btnStart.setOnClickListener {
-            when (ShizukuShell.status()) {
-                ShizukuStatus.AUTHORIZED -> {
-                    startForegroundSync()
-                }
-
-                ShizukuStatus.NEEDS_PERMISSION -> {
-                    AppToast.show(this, R.string.toast_request_permission_first)
-                }
-
-                ShizukuStatus.UNAVAILABLE -> {
-                    AppToast.show(this, R.string.toast_shizuku_not_running)
-                    updateStatus()
-                }
-            }
+            if (updateStatus(notify = true)) startForegroundSync()
         }
 
         btnStop.setOnClickListener {
@@ -117,23 +105,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnUploadNow.setOnClickListener {
-            when (ShizukuShell.status()) {
-                ShizukuStatus.AUTHORIZED -> {
-                    val settings = AppSettings.snapshot(this)
-                    if (!canUpload(settings)) return@setOnClickListener
-                    enqueueImmediateUpload(settings)
-                    AppToast.show(this, R.string.toast_upload_once_enqueued)
-                }
-
-                ShizukuStatus.NEEDS_PERMISSION -> {
-                    AppToast.show(this, R.string.toast_request_permission_first)
-                }
-
-                ShizukuStatus.UNAVAILABLE -> {
-                    AppToast.show(this, R.string.toast_shizuku_not_running)
-                    updateStatus()
-                }
-            }
+            if (!updateStatus(notify = true)) return@setOnClickListener
+            val settings = AppSettings.snapshot(this)
+            if (!canUpload(settings)) return@setOnClickListener
+            enqueueImmediateUpload(settings)
+            AppToast.show(this, R.string.toast_upload_once_enqueued)
         }
 
         btnCancelUpload.setOnClickListener {
@@ -145,20 +121,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
 
-        btnRefresh.setOnClickListener {
-            when (val status = ShizukuShell.status()) {
-                ShizukuStatus.AUTHORIZED -> loadStatusPreview()
-                ShizukuStatus.NEEDS_PERMISSION -> {
-                    clearPreviewForUnauthorized(status)
-                    AppToast.show(this, R.string.toast_request_permission_first)
-                }
-
-                ShizukuStatus.UNAVAILABLE -> {
-                    clearPreviewForUnauthorized(status)
-                    AppToast.show(this, R.string.toast_shizuku_not_running)
-                }
-            }
-        }
+        btnRefresh.setOnClickListener { loadStatusPreview() }
 
         StatusSyncService.runningState.observe(this) {
             updateSyncControls()
@@ -175,7 +138,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        updateStatus()
         updateSyncControls()
         syncPreviewOnResume()
     }
@@ -209,11 +171,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncPreviewOnResume() {
-        val status = ShizukuShell.status()
-        if (status != ShizukuStatus.AUTHORIZED) {
-            clearPreviewForUnauthorized(status)
-            return
-        }
+        if (!updateStatus()) return
 
         val settings = AppSettings.snapshot(this)
         if (settings.hideStatus) {
@@ -230,7 +188,7 @@ class MainActivity : AppCompatActivity() {
 
         val cachedSnapshot = lastRawSnapshot
         if (cachedSnapshot == null && !isPreviewLoading) {
-            loadStatusPreview()
+            loadAuthorizedPreview()
             return
         }
 
@@ -371,7 +329,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateStatus() {
+    private fun updateStatus(notify: Boolean = false): Boolean {
         val status = ShizukuShell.status()
         val statusText = when (status) {
             ShizukuStatus.AUTHORIZED -> R.string.status_authorized
@@ -386,6 +344,22 @@ class MainActivity : AppCompatActivity() {
         }
         tvStatus.setText(statusText)
         ivStatusIcon.setImageResource(iconRes)
+        if (status == ShizukuStatus.AUTHORIZED) {
+            if (showingPermissionHint) setPreviewMessage(R.string.preview_ready)
+            showingPermissionHint = false
+            return true
+        }
+
+        showingPermissionHint = true
+        clearPreviewForUnauthorized(status)
+        if (notify) {
+            AppToast.show(this, if (status == ShizukuStatus.UNAVAILABLE) {
+                R.string.toast_shizuku_not_running
+            } else {
+                R.string.toast_request_permission_first
+            })
+        }
+        return false
     }
 
     private fun updateSyncControls() {
@@ -475,38 +449,24 @@ class MainActivity : AppCompatActivity() {
         lastCollectedAtMillis = null
         isPreviewLoading = false
         btnRefresh.isEnabled = true
-        setPreviewForUnauthorized(status)
+        setPreviewMessage(
+            if (status == ShizukuStatus.UNAVAILABLE) R.string.preview_unavailable
+            else R.string.preview_waiting
+        )
     }
 
-    private fun setPreviewForUnauthorized(status: ShizukuStatus) {
-        val messageRes = if (status == ShizukuStatus.UNAVAILABLE) {
-            R.string.preview_unavailable
-        } else {
-            R.string.preview_waiting
-        }
+    private fun setPreviewMessage(@StringRes messageRes: Int) {
         tvLastUpdated.setText(messageRes)
         previewValueViews().forEach { it.setText(messageRes) }
     }
 
-    private fun setPreviewLoading() {
-        tvLastUpdated.setText(R.string.preview_loading)
-        previewValueViews().forEach { it.setText(R.string.preview_loading) }
-    }
-
-    private fun setPreviewFailed() {
-        tvLastUpdated.setText(R.string.preview_failed)
-        previewValueViews().forEach { it.setText(R.string.preview_failed) }
-    }
-
     internal fun loadStatusPreview() {
+        if (updateStatus(notify = true)) loadAuthorizedPreview()
+    }
+
+    private fun loadAuthorizedPreview() {
         val requestId = ++previewRequestSeq
         activePreviewToken?.cancel()
-
-        val status = ShizukuShell.status()
-        if (status != ShizukuStatus.AUTHORIZED) {
-            clearPreviewForUnauthorized(status)
-            return
-        }
 
         val startSettings = AppSettings.snapshot(this)
         if (startSettings.hideStatus) {
@@ -522,7 +482,7 @@ class MainActivity : AppCompatActivity() {
         val token = UploadCancellationToken()
         activePreviewToken = token
         isPreviewLoading = true
-        setPreviewLoading()
+        setPreviewMessage(R.string.preview_loading)
         btnRefresh.isEnabled = false
 
         val executor = previewExecutor
@@ -550,11 +510,7 @@ class MainActivity : AppCompatActivity() {
                     isPreviewLoading = false
                     btnRefresh.isEnabled = true
 
-                    val currentStatus = ShizukuShell.status()
-                    if (currentStatus != ShizukuStatus.AUTHORIZED) {
-                        clearPreviewForUnauthorized(currentStatus)
-                        return@runOnUiThread
-                    }
+                    if (!updateStatus()) return@runOnUiThread
 
                     val latestSettings = AppSettings.snapshot(this)
                     if (latestSettings.hideStatus) {
@@ -582,7 +538,7 @@ class MainActivity : AppCompatActivity() {
                             }
                             lastRawSnapshot = null
                             lastCollectedAtMillis = null
-                            setPreviewFailed()
+                            setPreviewMessage(R.string.preview_failed)
                         }
                 }
             }

@@ -338,6 +338,13 @@ class TokenStorageMigrationTest {
             assertNotNull(layoutUploadToken.error)
             assertTrue(btnSaveConnection.isEnabled)
             assertTrue(tvConnectionStatus.text.toString().contains("不可读"))
+            val address = activity.findViewById<TextInputEditText>(R.id.inputServerUrl)
+            address.setText("http://example.invalid/preview")
+            assertTrue(tvConnectionStatus.text.toString().contains("明文 HTTP"))
+            assertNotNull(layoutUploadToken.error)
+            address.setText("https://example.invalid/preview")
+            assertEquals(activity.getString(R.string.settings_connection_status_token_unreadable), tvConnectionStatus.text)
+            assertNotNull(layoutUploadToken.error)
         } finally {
             controller.pause().stop().destroy()
         }

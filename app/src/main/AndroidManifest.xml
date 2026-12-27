@@ -37,7 +37,8 @@
 
         <activity
             android:name=".AppPickerActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".StatusSyncService"

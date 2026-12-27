@@ -1,9 +1,11 @@
 package cafe.miafetta.hikari
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
@@ -14,6 +16,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -25,9 +28,11 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
+import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class SettingsPersistenceTest {
@@ -55,7 +60,10 @@ class SettingsPersistenceTest {
             activity.findViewById<MaterialSwitch>(R.id.switchPrivateMode).isChecked = true
             activity.findViewById<TextView>(R.id.btnForegroundFilterBlacklist).performClick()
             assertTrue(AppSettings.snapshot(context).privacyPending)
+            val hint = activity.findViewById<TextView>(R.id.tvForegroundFilterHint)
+            assertEquals(activity.getString(R.string.privacy_save_pending), hint.text)
             retry.performClick()
+            assertEquals(activity.getString(R.string.settings_foreground_filter_private_hint), hint.text)
             assertEquals(View.GONE, retry.visibility)
             AppSettings.resetForTesting()
             val saved = AppSettings.snapshot(context)
@@ -119,6 +127,39 @@ class SettingsPersistenceTest {
     }
 
     @Test
+    @Config(qualifiers = "w390dp-h844dp-port-xhdpi")
+    fun filterIndicator_followsEachSegmentInBothLayoutDirections() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val indicator = activity.findViewById<View>(R.id.foregroundFilterSegmentIndicator)
+            val looper = Shadows.shadowOf(Looper.getMainLooper())
+            val segments = listOf(
+                R.id.btnForegroundFilterBlacklist, R.id.btnForegroundFilterWhitelist, R.id.btnForegroundFilterNone
+            )
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                activity.window.decorView.layoutDirection = direction
+                looper.idle()
+                for (id in segments) {
+                    val segment = activity.findViewById<View>(id)
+                    segment.performClick()
+                    looper.idleFor(300, TimeUnit.MILLISECONDS)
+                    assertEquals(direction, segment.layoutDirection)
+                    assertTrue(segment.width > 0)
+                    assertEquals(segment.width, indicator.width)
+                    assertEquals(segment.height, indicator.height)
+                    assertArrayEquals(
+                        IntArray(2).also(segment::getLocationInWindow),
+                        IntArray(2).also(indicator::getLocationInWindow)
+                    )
+                }
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun typingNewServerUrl_doesNotImmediatelyPairWithOldTokenBeforeExplicitSave() {
         AppSettings.saveConnection(context, SERVER_A, TOKEN_A)
 
@@ -159,6 +200,49 @@ class SettingsPersistenceTest {
     }
 
     @Test
+    fun privateModeTakesPriorityAcrossFilterModes() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val privacy = activity.findViewById<MaterialSwitch>(R.id.switchPrivateMode)
+            val hint = activity.findViewById<TextView>(R.id.tvForegroundFilterHint)
+            privacy.isChecked = true
+            for (id in listOf(R.id.btnForegroundFilterWhitelist, R.id.btnForegroundFilterBlacklist, R.id.btnForegroundFilterNone)) {
+                activity.findViewById<View>(id).performClick()
+                assertEquals(activity.getString(R.string.settings_foreground_filter_private_hint), hint.text)
+            }
+            activity.findViewById<View>(R.id.btnForegroundFilterWhitelist).performClick()
+            privacy.isChecked = false
+            assertEquals(activity.getString(R.string.settings_foreground_filter_whitelist_empty_hint), hint.text)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun invalidFirstAddressHasNoSavedFallbackAndSaveButtonChangesAppearance() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val input = activity.findViewById<TextInputEditText>(R.id.inputServerUrl)
+            val save = activity.findViewById<Button>(R.id.btnSaveConnection)
+            val status = activity.findViewById<TextView>(R.id.tvConnectionStatus)
+            assertFalse(save.isEnabled)
+            val disabledColor = save.currentTextColor
+            input.setText("https://")
+            assertTrue(save.isEnabled)
+            assertTrue(save.currentTextColor != disabledColor)
+            assertEquals(activity.getString(R.string.settings_connection_status_invalid_empty), status.text)
+            save.performClick()
+            assertEquals(activity.getString(R.string.settings_connection_status_invalid_empty), status.text)
+            assertTrue(input.hasFocus())
+            assertEquals("", AppSettings.serverUrl(context))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun explicitConnectionSave_updatesAtomicallyAndRejectsInvalidUrls() {
         AppSettings.saveConnection(context, SERVER_A, TOKEN_A)
         val initialSnapshot = AppSettings.snapshot(context)
@@ -183,6 +267,8 @@ class SettingsPersistenceTest {
                 btnSaveConnection.performClick()
 
                 assertNotNull("Expected error for '$invalidUrl'", layoutServerUrl.error)
+                assertEquals(activity.getString(R.string.settings_connection_status_invalid),
+                    activity.findViewById<TextView>(R.id.tvConnectionStatus).text)
                 assertEquals(initialSnapshot, AppSettings.snapshot(context))
             }
 
@@ -256,6 +342,68 @@ class SettingsPersistenceTest {
             assertTrue("Expected saved cleartext warning, got: $savedStatus", savedStatus.contains("明文"))
         } finally {
             controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(application = FailingConnectionApp::class)
+    fun failedConnectionSave_keepsDraftWarningsAcrossRetries() {
+        val app = context as FailingConnectionApp
+        for (unreadable in listOf(false, true)) {
+            AppSettings.saveConnection(app, SERVER_B, TOKEN_B)
+            if (unreadable) {
+                app.getSharedPreferences(AppSettings.CONNECTION_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().remove(AppSettings.KEY_TOKEN_CONFIGURED).commit()
+            }
+            val before = AppSettings.snapshot(app)
+            assertEquals(unreadable, before.tokenStatus == TokenStatus.UNREADABLE)
+            val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+            try {
+                val activity = controller.get()
+                val input = activity.findViewById<TextInputEditText>(R.id.inputServerUrl)
+                val token = activity.findViewById<TextInputLayout>(R.id.layoutUploadToken)
+                val status = activity.findViewById<TextView>(R.id.tvConnectionStatus)
+                val save = activity.findViewById<Button>(R.id.btnSaveConnection)
+                val failure = app.getString(R.string.settings_connection_save_failed)
+                val recovery = if (unreadable) app.getString(R.string.settings_error_upload_token_unreadable) else null
+                app.failWrites = true
+                for (url in listOf(CLEARTEXT_SERVER, SERVER_A)) {
+                    input.setText(url)
+                    val draft = status.text.toString()
+                    assertEquals(url == CLEARTEXT_SERVER, draft.contains("明文 HTTP"))
+                    assertEquals(unreadable, draft.contains("上传已暂停"))
+                    assertFalse(draft.contains(failure))
+                    repeat(3) {
+                        assertTrue(save.isEnabled)
+                        save.performClick()
+                        assertEquals("$failure\n$draft", status.text.toString())
+                        assertEquals(recovery, token.error)
+                        assertEquals(before, AppSettings.snapshot(app))
+                    }
+                }
+                app.failWrites = false
+                save.performClick()
+                assertEquals(SERVER_A, AppSettings.serverUrl(app))
+                assertFalse(status.text.contains(failure))
+                assertNull(token.error)
+            } finally {
+                app.failWrites = false
+                controller.pause().stop().destroy()
+            }
+        }
+    }
+
+    class FailingConnectionApp : Application() {
+        var failWrites = false
+
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val prefs = super.getSharedPreferences(name, mode)
+            if (!failWrites || name != AppSettings.CONNECTION_PREFS_NAME) return prefs
+            return object : SharedPreferences by prefs {
+                override fun edit() = object : SharedPreferences.Editor by prefs.edit() {
+                    override fun commit() = false
+                }
+            }
         }
     }
 
@@ -388,7 +536,12 @@ class SettingsPersistenceTest {
                 tvForegroundFilterHint.text.toString()
             )
 
+            val privacy = activity.findViewById<MaterialSwitch>(R.id.switchPrivateMode)
+            privacy.isChecked = true
+            assertEquals(activity.getString(R.string.settings_foreground_filter_private_hint), tvForegroundFilterHint.text)
             btnClearForegroundPackages.performClick()
+            assertEquals(activity.getString(R.string.settings_foreground_filter_private_hint), tvForegroundFilterHint.text)
+            privacy.isChecked = false
             assertTrue(AppSettings.foregroundFilterPackages(context).isEmpty())
             val emptyWhitelistHint = tvForegroundFilterHint.text.toString()
             assertTrue(emptyWhitelistHint.contains("为空") && emptyWhitelistHint.contains("不生效"))
@@ -459,6 +612,10 @@ class SettingsPersistenceTest {
             assertNotNull(activity.findViewById<TextInputLayout>(R.id.layoutUploadInterval).error)
             assertNotNull(activity.findViewById<TextInputLayout>(R.id.layoutDisplayDelay).error)
             assertTrue(activity.findViewById<MaterialSwitch>(R.id.switchPrivateMode).isChecked)
+            assertEquals(
+                activity.getString(R.string.settings_foreground_filter_private_hint),
+                activity.findViewById<TextView>(R.id.tvForegroundFilterHint).text
+            )
             assertTrue(activity.findViewById<Button>(R.id.btnSaveConnection).isEnabled)
         } finally {
             recreatedController.pause().stop().destroy()

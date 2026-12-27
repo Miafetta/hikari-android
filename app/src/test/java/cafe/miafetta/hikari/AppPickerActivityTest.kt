@@ -5,9 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.graphics.Insets
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
@@ -24,6 +28,8 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.TimeUnit
@@ -197,6 +203,202 @@ class AppPickerActivityTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h640dp-port-xhdpi")
+    fun emptySearch_fitsAboveImeWithAndWithoutWindowResize() {
+        val controller = Robolectric.buildActivity(AppPickerActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val root = activity.findViewById<ViewGroup>(R.id.appPickerRoot)
+            val input = activity.findViewById<TextInputEditText>(R.id.inputAppSearch)
+            val list = activity.findViewById<ListView>(R.id.listApps)
+            val empty = activity.findViewById<TextView>(R.id.tvEmptyApps)
+            val originalPadding = list.paddingBottom
+
+            val filter = activity.findViewById<MaterialSwitch>(R.id.switchShowSystemApps)
+
+            fun layout(height: Int, ime: Int) {
+                val insets = WindowInsets.Builder()
+                    .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, ime))
+                    .build()
+                root.dispatchApplyWindowInsets(insets)
+                root.measure(
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+                )
+                root.layout(0, 0, 640, height)
+            }
+
+            fun bounds(view: View) = Rect().also {
+                view.getDrawingRect(it)
+                root.offsetDescendantRectToMyCoords(view, it)
+            }
+
+            input.requestFocus()
+            layout(1136, 0)
+            val results = bounds(list)
+            val search = bounds(input)
+            val switch = bounds(filter)
+            input.setText("no.match")
+            layout(1136, 0)
+            val compact = results.top + requireNotNull(empty.layout).height
+            for (end in listOf(compact, results.top)) {
+                // An edge-to-edge window receives the IME inset. A resized one has already lost that height.
+                for (ime in listOf(1136 - end, 0)) {
+                    layout(end + ime, ime)
+                    val top = bounds(empty).top + empty.totalPaddingTop
+                    assertTrue(empty.isShown && top >= bounds(filter).bottom)
+                    assertTrue(top + requireNotNull(empty.layout).height <= end)
+                    assertTrue(input.hasFocus())
+                    assertEquals(switch.height(), bounds(filter).height())
+                    if (end == compact) assertTrue(top >= results.top)
+                }
+            }
+            // Only the search field and one line fit. The switch must scroll out of their way.
+            val tight = search.height() + requireNotNull(empty.layout).height
+            for (ime in listOf(1136 - tight, 0)) {
+                layout(tight + ime, ime)
+                val field = bounds(input)
+                val text = bounds(empty)
+                assertTrue(field.top >= 0 && field.bottom <= text.top)
+                assertTrue(text.top + requireNotNull(empty.layout).height <= tight)
+                assertTrue(input.hasFocus())
+                assertEquals(switch.height(), bounds(filter).height())
+            }
+            assertTrue(filter.requestFocus())
+            layout(1136, 0)
+            assertTrue(filter.hasFocus())
+            assertTrue(input.requestFocus())
+
+            // Grow and shrink through each scrolling boundary without recreating the picker.
+            val header = activity.findViewById<ViewGroup>(R.id.appPickerHeader)
+            val tiny = maxOf(search.height(), requireNotNull(empty.layout).height)
+            val withFilter = tight + switch.height()
+            val visible = Rect()
+            for (resized in listOf(true, false)) {
+                for (end in listOf(tiny, tight, withFilter, 1136, withFilter, tight, tiny)) {
+                    val ime = if (resized) 0 else 1136 - end
+                    layout(end + ime, ime)
+                    assertTrue(input.hasFocus())
+                    if (end == tiny) {
+                        header.scrollTo(0, header.getChildAt(0).height)
+                    } else {
+                        assertTrue(input.getLocalVisibleRect(visible))
+                        assertEquals(input.height, visible.height())
+                        assertTrue(bounds(input).bottom <= bounds(empty).top)
+                        if (end >= withFilter) assertTrue(bounds(filter).bottom <= bounds(empty).top)
+                    }
+                    assertTrue(empty.getLocalVisibleRect(visible))
+                    assertEquals(empty.height, visible.height())
+                    assertTrue(bounds(empty).top >= 0 && bounds(empty).bottom <= end)
+                }
+            }
+
+            input.setText("Alpha")
+            layout(1136, 1136 - compact)
+            assertEquals(compact, bounds(list).bottom)
+            assertEquals(originalPadding, list.paddingBottom)
+            assertEquals(listOf(ALPHA_PACKAGE), visiblePackages(list))
+            layout(1136, 0)
+            assertEquals(search, bounds(input))
+            assertEquals(switch, bounds(filter))
+            assertEquals(results, bounds(list))
+
+            // With only one control visible at a time, a drag past the start of the list
+            // must be able to bring the search field and title back into view.
+            layout(tiny, 0)
+            header.scrollTo(0, header.getChildAt(0).height)
+            assertTrue(header.scrollY > 0)
+            assertTrue(list.startNestedScroll(View.SCROLL_AXIS_VERTICAL))
+            assertTrue(list.dispatchNestedScroll(0, 0, 0, -header.scrollY, null))
+            list.stopNestedScroll()
+            assertEquals(0, header.scrollY)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h412dp-port-xhdpi", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun clearAfterHidingIme_repeatingSearchKeepsEmptyMessageVisible() {
+        val controller = Robolectric.buildActivity(AppPickerActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val loop = Shadows.shadowOf(Looper.getMainLooper())
+            loop.idle()
+            val root = activity.findViewById<ViewGroup>(R.id.appPickerRoot)
+            val input = activity.findViewById<TextInputEditText>(R.id.inputAppSearch)
+            val clear = activity.findViewById<View>(com.google.android.material.R.id.text_input_end_icon)
+            val empty = activity.findViewById<TextView>(R.id.tvEmptyApps)
+
+            // Leave the same 203 px above the IME for every search, even after the icon disappears.
+            fun layout(ime: Boolean) {
+                loop.idleFor(1, TimeUnit.SECONDS) // Finish Material icon animations on the virtual clock.
+                val insets = WindowInsets.Builder()
+                    .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 48, 0, 0))
+                    .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 96))
+                    .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, if (ime) 573 else 0))
+                    .build()
+                root.dispatchApplyWindowInsets(insets)
+                // TextInputLayout may request another measure from its global layout callback.
+                repeat(2) {
+                    root.measure(
+                        View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(824, View.MeasureSpec.EXACTLY)
+                    )
+                    root.layout(0, 0, 640, 824)
+                    root.viewTreeObserver.dispatchOnGlobalLayout()
+                }
+                if (ime) assertEquals(203, root.height - root.paddingTop - root.paddingBottom)
+                assertTrue(input.hasFocus())
+            }
+
+            fun assertFullyVisible(view: View) {
+                val visible = Rect()
+                assertTrue(view.isShown && view.getLocalVisibleRect(visible))
+                assertEquals(Rect(0, 0, view.width, view.height), visible)
+            }
+
+            fun search() {
+                input.setText("zz")
+                layout(true)
+                assertFullyVisible(input)
+                assertFullyVisible(clear)
+                assertFullyVisible(empty)
+            }
+
+            fun clearSearch(ime: Boolean) {
+                assertFullyVisible(clear)
+                assertTrue(clear.performClick())
+                layout(ime)
+                assertFalse(clear.isShown)
+                assertEquals("", input.text.toString())
+            }
+
+            assertTrue(input.requestFocus())
+            layout(false)
+            layout(true)
+            search()
+            layout(false)
+            clearSearch(false)
+            layout(true)
+            search()
+            layout(false)
+            layout(true)
+            assertFullyVisible(empty)
+            clearSearch(true)
+            search()
+            clearSearch(true)
+            layout(false)
+            layout(true)
+            search()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun previouslySelectedUninstalledPackage_appearsLabeledAndCanBeRemoved() {
         val intent = pickerIntent(arrayListOf(UNINSTALLED_PACKAGE, ALPHA_PACKAGE))
         val controller = Robolectric.buildActivity(AppPickerActivity::class.java, intent).setup()
@@ -210,10 +412,10 @@ class AppPickerActivityTest {
 
             val uninstalledIndex = packages.indexOf(UNINSTALLED_PACKAGE)
             val rowView = listApps.adapter.getView(uninstalledIndex, null, listApps)
-            val expectedLabel = context.getString(
-                R.string.settings_app_picker_uninstalled_label,
-                UNINSTALLED_PACKAGE
-            )
+            val expectedLabel = context.getString(R.string.settings_app_picker_uninstalled_label)
+            val packageView = rowView.findViewById<TextView>(R.id.tvAppPackage)
+            assertEquals(UNINSTALLED_PACKAGE, packageView.text.toString())
+            assertEquals(null, packageView.ellipsize)
             assertEquals(expectedLabel, rowView.findViewById<TextView>(R.id.tvAppLabel).text.toString())
             assertTrue(rowView.findViewById<MaterialSwitch>(R.id.switchAppPackage).isChecked)
 

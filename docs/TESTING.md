@@ -18,14 +18,14 @@ macOS / Linux:
 ./gradlew :app:testDebugUnitTest
 ```
 
-### Test Suites (8 suites, 71 tests)
+### Test Suites (8 suites, 78 tests)
 
 | Test Suite | Tests | Scope |
 | --- | ---: | --- |
 | `DeviceStatusSnapshotTest` | 8 | 5/6/7-key JSON contract, null omission vs `"none"`, private mode override, filter off, empty/non-empty blacklist & whitelist, null-safe unextracted package handling |
 | `DeviceStatusCollectorTest` | 5 | Private mode skipping all 6 Shizuku shell commands, normal 6-command collection, shared total deadline, cancellation token propagation, `SettingsSnapshot` & end-of-line regex extraction |
-| `SettingsPersistenceTest` | 12 | Independent immediate save for private mode/filter/packages, atomic connection save & invalid URL rejection, blank URL clear, HTTP cleartext warning, interval/delay bounds, dynamic empty-list hints, rotation draft preservation, discard-changes dialog, explicit privacy recovery with an invalid URL draft |
-| `MainActivityPreviewTest` | 7 | Immediate sensitive-data purge on Private Mode ON or Shizuku revocation, immediate blacklist update note, first-time Shizuku auto-refresh, out-of-order & mid-flight-private-mode anti-stale races, battery summary / 360-char truncation / delay suffix / omitted-field rendering |
+| `SettingsPersistenceTest` | 16 | Privacy hint priority and invalid first address with enabled and disabled save states, independent immediate save for private mode/filter/packages, LTR and RTL filter indicator alignment, atomic connection save & invalid URL rejection, blank URL clear, HTTP and unreadable token warnings across failed saves and retries, interval/delay bounds, dynamic empty-list hints, rotation draft preservation, discard-changes dialog, explicit privacy recovery with an invalid URL draft |
+| `MainActivityPreviewTest` | 10 | Consistent status and preview on permission loss, recovery and asynchronous completion, immediate sensitive-data purge on Private Mode ON or Shizuku revocation, immediate blacklist update note, first-time Shizuku auto-refresh, out-of-order & mid-flight-private-mode anti-stale races, battery summary / 360-char truncation / delay suffix / omitted-field rendering |
 | `StatusUploaderAndWorkerTest` | 14 | HTTP cross-host redirects (`301`/`302`/`307`/`308`), paths and Bearer headers, status classification, read and call timeouts, single POST on `503` with `Retry-After: 0`, settings changes during collection and before headers, missing or stale job versions, three-attempt limit, cancellation and queued work after a simulated restart with a failed privacy write |
 | `StatusSyncServiceAndControlsTest` | 8 | Power keeper cooldown, cancellation, wake lock and notification cleanup, next cycle after a call timeout, disabled sticky restart, home stop before request headers with delayed service destruction and a queued manual job, blank URL guards, independent manual and automatic controls and first-attempt display |
 | `AppPickerActivityTest` | 5 | Multi-select & sorted result, rotation preservation of selections and search query, search/system toggle/empty state, uninstalled selected package rendering & removal, load failure dialog dismissal & error state |
