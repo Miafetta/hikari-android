@@ -28,6 +28,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnNextLayout
@@ -148,21 +149,30 @@ class AppPickerActivity : AppCompatActivity() {
 
     private fun applyContentInsets() {
         val root = findViewById<View>(R.id.appPickerRoot)
+        val list = findViewById<ListView>(R.id.listApps)
+        val listPadding = list.paddingBottom
+        val emptyScroll = findViewById<ScrollView>(R.id.appPickerEmptyScroll)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            root.setPadding(
-                root.paddingLeft,
-                systemBars.top,
-                root.paddingRight,
-                maxOf(systemBars.bottom, ime.bottom)
+            val systemBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            // Let rows scroll behind the gesture handle, but never behind the IME or navigation buttons.
+            val buttons = insets.getInsets(WindowInsetsCompat.Type.tappableElement()).bottom
+            val bottom = maxOf(systemBars.bottom, ime.bottom)
+            val gesture = if (ime.bottom == 0 && buttons == 0) {
+                insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            } else 0
+            root.setPadding(systemBars.left, systemBars.top, systemBars.right, bottom - gesture)
+            list.updatePadding(bottom = listPadding + gesture)
+            emptyScroll.updatePadding(bottom = gesture)
             insets
         }
         ViewCompat.requestApplyInsets(root)
     }
 
     private fun applySystemBarStyle() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         val isNightMode = nightMode == Configuration.UI_MODE_NIGHT_YES
 
@@ -431,6 +441,7 @@ internal class AppPickerLayout(context: Context, attrs: AttributeSet) : LinearLa
     private val title by lazy { findViewById<TextView>(R.id.appPickerTitle) }
     private val input by lazy { findViewById<TextInputEditText>(R.id.inputAppSearch) }
     private val message by lazy { findViewById<TextView>(R.id.tvEmptyApps) }
+    private val emptyScroll by lazy { findViewById<ScrollView>(R.id.appPickerEmptyScroll) }
     private val results by lazy { findViewById<ViewGroup>(R.id.appPickerResults) }
     private val bar by lazy { findViewById<View>(R.id.appPickerTopBar) }
     private val search by lazy { findViewById<View>(R.id.appPickerSearch).layoutParams as LayoutParams }
@@ -460,7 +471,8 @@ internal class AppPickerLayout(context: Context, attrs: AttributeSet) : LinearLa
 
         // Reserve the same space for a list and an empty search, including fallback fonts.
         if (message.measuredHeight == 0) message.measure(widthMeasureSpec, MeasureSpec.UNSPECIFIED)
-        val viewport = (measuredHeight - paddingTop - paddingBottom).coerceAtLeast(0)
+        val gesture = emptyScroll.paddingBottom
+        val viewport = (measuredHeight - paddingTop - paddingBottom - gesture).coerceAtLeast(0)
         val filterHeight = maxOf(toggle.minimumHeight, toggle.measuredHeight)
         val normalHeight = barHeight + topGap + input.measuredHeight + inputPadding - input.paddingBottom +
             filterGap + filterHeight + bottomGap
@@ -484,7 +496,7 @@ internal class AppPickerLayout(context: Context, attrs: AttributeSet) : LinearLa
         } else {
             LayoutParams.WRAP_CONTENT
         }
-        val resultsHeight = if (scrollResults) maxOf(viewport, firstLine) else 0
+        val resultsHeight = if (scrollResults) maxOf(viewport, firstLine) + gesture else 0
         if (header.layoutParams.height != headerHeight || results.layoutParams.height != resultsHeight ||
             (toggle.parent === content) != scrollFilter
         ) {

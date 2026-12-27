@@ -16,8 +16,10 @@ import android.widget.TextView
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.updatePadding
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -275,19 +277,12 @@ class MainActivity : AppCompatActivity() {
         val mainTopBar = findViewById<View>(R.id.mainTopBar)
         val rootScroll = findViewById<ScrollView>(R.id.rootScroll)
         ViewCompat.setOnApplyWindowInsetsListener(mainRoot) { _, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            mainTopBar.setPadding(
-                mainTopBar.paddingLeft,
-                systemBars.top,
-                mainTopBar.paddingRight,
-                mainTopBar.paddingBottom
+            val systemBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            rootScroll.setPadding(
-                rootScroll.paddingLeft,
-                rootScroll.paddingTop,
-                rootScroll.paddingRight,
-                systemBars.bottom
-            )
+            mainRoot.updatePadding(left = systemBars.left, right = systemBars.right)
+            mainTopBar.updatePadding(top = systemBars.top)
+            rootScroll.updatePadding(bottom = systemBars.bottom)
             insets
         }
         ViewCompat.requestApplyInsets(mainRoot)
@@ -317,6 +312,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySystemBarStyle() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         val isNightMode = nightMode == Configuration.UI_MODE_NIGHT_YES
 

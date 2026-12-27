@@ -23,9 +23,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -293,20 +295,13 @@ class SettingsActivity : AppCompatActivity() {
         val topBar = findViewById<View>(R.id.settingsTopBar)
         val rootScroll = findViewById<ScrollView>(R.id.settingsRootScroll)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val systemBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            topBar.setPadding(
-                topBar.paddingLeft,
-                systemBars.top,
-                topBar.paddingRight,
-                topBar.paddingBottom
-            )
-            rootScroll.setPadding(
-                rootScroll.paddingLeft,
-                rootScroll.paddingTop,
-                rootScroll.paddingRight,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
+            root.updatePadding(left = systemBars.left, right = systemBars.right)
+            topBar.updatePadding(top = systemBars.top)
+            rootScroll.updatePadding(bottom = maxOf(systemBars.bottom, ime.bottom))
             insets
         }
         ViewCompat.requestApplyInsets(root)
@@ -336,6 +331,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun applySystemBarStyle() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         val isNightMode = nightMode == Configuration.UI_MODE_NIGHT_YES
 

@@ -90,6 +90,7 @@
             android:scrollbarStyle="outsideOverlay" />
 
         <ScrollView
+            android:id="@+id/appPickerEmptyScroll"
             android:overScrollMode="never"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

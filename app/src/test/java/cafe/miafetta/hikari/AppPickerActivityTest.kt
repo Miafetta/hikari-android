@@ -203,6 +203,43 @@ class AppPickerActivityTest {
     }
 
     @Test
+    fun gestureNavigation_allowsScrollingBehindHandleWithoutStackingImeInsets() {
+        val controller = Robolectric.buildActivity(AppPickerActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val root = activity.findViewById<View>(R.id.appPickerRoot)
+            val list = activity.findViewById<ListView>(R.id.listApps)
+            val empty = activity.findViewById<View>(R.id.appPickerEmptyScroll)
+            fun applyBars(nav: Int, buttons: Int = 0, ime: Int = 0) {
+                root.dispatchApplyWindowInsets(
+                    WindowInsets.Builder()
+                        .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, nav))
+                        .setInsets(WindowInsets.Type.tappableElement(), Insets.of(0, 0, 0, buttons))
+                        .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, ime))
+                        .build()
+                )
+            }
+
+            applyBars(0)
+            val base = list.paddingBottom
+            repeat(2) { applyBars(48) }
+            assertFalse(list.clipToPadding)
+            assertEquals(0, root.paddingBottom)
+            assertEquals(base + 48, list.paddingBottom)
+            assertEquals(48, empty.paddingBottom)
+            applyBars(48, ime = 560)
+            assertEquals(560, root.paddingBottom)
+            assertEquals(base, list.paddingBottom)
+            assertEquals(0, empty.paddingBottom)
+            applyBars(96, buttons = 96)
+            assertEquals(96, root.paddingBottom)
+            assertEquals(base, list.paddingBottom)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     @Config(qualifiers = "w320dp-h640dp-port-xhdpi")
     fun emptySearch_fitsAboveImeWithAndWithoutWindowResize() {
         val controller = Robolectric.buildActivity(AppPickerActivity::class.java).setup()
